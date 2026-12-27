@@ -1,6 +1,6 @@
 """
-DCS World EDM Importer for Blender 4.x
-======================================
+DCS World EDM Importer for Blender 4.x / 5.x
+============================================
 
 A Blender add-on that imports Eagle Dynamics' proprietary ``.edm`` model
 files (used by DCS World) into the current scene, complete with:
@@ -9,7 +9,7 @@ files (used by DCS World) into the current scene, complete with:
   * MATERIAL_NAME-aware shader presets (glass, chrome, self-illuminated)
   * Texture auto-resolution (DCS install heuristics)
   * Armature with one bone per animating node
-  * Per-argument animation actions, stacked in NLA tracks
+  * One animation action per DCS argument
   * Visibility animations (ArgVisibilityNode)
   * Connectors as Empties, LightNodes as Blender Lights
   * Optional collision shell import
@@ -28,7 +28,7 @@ made in the source tree take effect without restarting Blender.
 bl_info = {
     "name": "DCS World EDM Importer",
     "author": "devozdemirhasancan",
-    "version": (0, 3, 0),
+    "version": (0, 3, 2),
     "blender": (4, 0, 0),
     "location": "File > Import > DCS World EDM (.edm)",
     "description": (
@@ -64,6 +64,7 @@ if "bpy" in locals():
         "blender.materials",
         "blender.meshes",
         "blender.armature",
+        "blender.visibility",
         "blender.extras",
         "blender.importer",
         "blender",

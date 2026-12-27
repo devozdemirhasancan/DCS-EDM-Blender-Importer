@@ -54,6 +54,13 @@ class BinaryReader:
         return self._size - self.f.tell()
 
     def read_raw(self, n: int) -> bytes:
+        """Read exactly ``n`` bytes or raise :class:`EOFError`.
+
+        Checking up front matters when a misread count asks for gigabytes:
+        we fail immediately instead of slurping the rest of the file.
+        """
+        if n < 0 or n > self.remaining():
+            raise EOFError(f"cannot read {n} bytes at offset {self.tell()}")
         return self.f.read(n)
 
     def skip(self, n: int) -> None:
@@ -61,37 +68,37 @@ class BinaryReader:
 
     # ----- scalars -----------------------------------------------------------
     def uchar(self) -> int:
-        return self.f.read(1)[0]
+        return self.read_raw(1)[0]
 
     def uchars(self, count: int) -> Tuple[int, ...]:
-        return struct.unpack(f"<{count}B", self.f.read(count))
+        return struct.unpack(f"<{count}B", self.read_raw(count))
 
     def ushort(self) -> int:
-        return struct.unpack("<H", self.f.read(2))[0]
+        return struct.unpack("<H", self.read_raw(2))[0]
 
     def uint(self) -> int:
-        return struct.unpack("<I", self.f.read(4))[0]
+        return struct.unpack("<I", self.read_raw(4))[0]
 
     def uints(self, count: int) -> Tuple[int, ...]:
-        return struct.unpack(f"<{count}I", self.f.read(4 * count))
+        return struct.unpack(f"<{count}I", self.read_raw(4 * count))
 
     def int32(self) -> int:
-        return struct.unpack("<i", self.f.read(4))[0]
+        return struct.unpack("<i", self.read_raw(4))[0]
 
     def ints(self, count: int) -> Tuple[int, ...]:
-        return struct.unpack(f"<{count}i", self.f.read(4 * count))
+        return struct.unpack(f"<{count}i", self.read_raw(4 * count))
 
     def float32(self) -> float:
-        return struct.unpack("<f", self.f.read(4))[0]
+        return struct.unpack("<f", self.read_raw(4))[0]
 
     def floats(self, count: int) -> Tuple[float, ...]:
-        return struct.unpack(f"<{count}f", self.f.read(4 * count))
+        return struct.unpack(f"<{count}f", self.read_raw(4 * count))
 
     def double(self) -> float:
-        return struct.unpack("<d", self.f.read(8))[0]
+        return struct.unpack("<d", self.read_raw(8))[0]
 
     def doubles(self, count: int) -> Tuple[float, ...]:
-        return struct.unpack(f"<{count}d", self.f.read(8 * count))
+        return struct.unpack(f"<{count}d", self.read_raw(8 * count))
 
     # ----- math composites ---------------------------------------------------
     def vec3d(self) -> Tuple[float, float, float]:
@@ -127,7 +134,7 @@ class BinaryReader:
         length = self.uint()
         if length == 0:
             return ""
-        data = self.f.read(length)
+        data = self.read_raw(length)
         return data.decode(EDM_STRING_ENCODING, errors="replace")
 
     def string(self) -> str:
@@ -136,7 +143,7 @@ class BinaryReader:
             idx = self.uint()
             if 0 <= idx < len(self._strings):
                 return self._strings[idx]
-            return f"<unknown_string_{idx}>"
+            raise ValueError(f"string index {idx} out of range at {self.tell() - 4}")
         return self.uint_string()
 
     # ----- generic list ------------------------------------------------------

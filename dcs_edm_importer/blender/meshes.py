@@ -12,13 +12,13 @@ one (or several) Blender ``Object``. Highlights:
   * **UV V-flip** — Blender's V is the inverse of the OpenGL V the EDM
     file stores; we mirror it once on read.
   * **Multi-parent split** — when a RenderNode lists more than one
-    ParentEntry, the index buffer is sliced per parent and a separate
-    Blender object produced.
+    ParentEntry, each vertex names its parent and a separate Blender
+    object is produced per parent.
   * **Skin weights** — for SkinNodes, per-vertex bone indices and weights
     are written into named vertex groups and the object gets an
     ``Armature`` modifier so it deforms when the rig animates.
-  * **Mirror handling** — when the accumulated parent transform has a
-    negative determinant we flip face winding so normals stay outward.
+  * **Winding** — some mirrored parts store their triangles reversed. The
+    vertex normals tell, and we flip those parts so faces point outward.
   * **LOD metadata** — meshes record their nearest LOD ancestor's
     distance range as ``edm_lod_min`` / ``edm_lod_max`` custom
     properties, useful for filtering/visibility scripts.
@@ -82,27 +82,45 @@ def _uv_at(vtx: Sequence[float], offset: int) -> Optional[Tuple[float, float]]:
     return (vtx[offset], 1.0 - vtx[offset + 1])
 
 
-def _bone_data_at(
-    vtx: Sequence[float],
-    fmt: Optional[t.VertexFormat],
-) -> Optional[Tuple[Tuple[int, int, int, int], Tuple[float, float, float, float]]]:
-    """Pull (indices, weights) out of channel 21 if the format provides it."""
-    if fmt is None:
-        return None
-    off = fmt.offset_of(t.VertexFormat.BONE_WEIGHTS)
-    size = fmt.size_of(t.VertexFormat.BONE_WEIGHTS)
-    if off < 0 or size < 4 or off + 7 >= len(vtx):
-        return None
-    return (
-        (int(vtx[off]), int(vtx[off + 1]), int(vtx[off + 2]), int(vtx[off + 3])),
-        (float(vtx[off + 4]), float(vtx[off + 5]), float(vtx[off + 6]), float(vtx[off + 7])),
-    )
+def _skin_influences(
+    node: t.SkinNode,
+    vert_idx: int,
+    weight_offset: int,
+) -> List[Tuple[int, float]]:
+    """Return ``[(index into node.bones, weight), ...]``, weights summing to 1.
+
+    A joint value ``k`` refers to ``bones[k + 1]``. ``bones[0]`` is the
+    mesh's own control bone and takes whatever the four weights leave over.
+    """
+    influences: List[Tuple[int, float]] = []
+    if weight_offset >= 0 and vert_idx < len(node.joints):
+        weights = node.vertex_data[vert_idx][weight_offset:weight_offset + 4]
+        influences = [
+            (joint + 1, weight)
+            for joint, weight in zip(node.joints[vert_idx], weights)
+            if weight > 0.0 and joint + 1 < len(node.bones)
+        ]
+    total = sum(w for _, w in influences)
+    if total < 1.0 - 1e-4:
+        influences.append((0, 1.0 - total))
+        total = 1.0
+    return [(bone, weight / total) for bone, weight in influences]
 
 
 def _present_uv_channels(fmt: Optional[t.VertexFormat]) -> List[int]:
     if fmt is None:
         return [t.VertexFormat.UV0]
     return [c for c in _UV_CHANNELS if fmt.size_of(c) >= 2]
+
+
+def _is_wound_backwards(positions, normals, faces) -> bool:
+    """True if the triangles, as a whole, face away from the vertex normals."""
+    balance = 0.0
+    for a, b, c in faces:
+        pa, pb, pc = (mathutils.Vector(positions[i]) for i in (a, b, c))
+        mean = sum((mathutils.Vector(normals[i]) for i in (a, b, c)), mathutils.Vector())
+        balance += (pb - pa).cross(pc - pa).dot(mean)
+    return balance < 0.0
 
 
 # ---------------------------------------------------------------------------
@@ -152,9 +170,8 @@ class MeshBuilder:
         )
 
     def build_skin_node(self, node: t.SkinNode, fallback: str) -> List[bpy.types.Object]:
-        # Use the first bone reference as the placement parent — the
-        # actual deformation comes from the vertex groups + Armature
-        # modifier we set up below.
+        # The first bone is only recorded as the parent: skinned vertices
+        # are posed by their bones and end up in model space.
         parent_entries = [t.ParentEntry(node=node.bones[0])] if node.bones else []
         return self._build_geometry(
             node,
@@ -162,7 +179,6 @@ class MeshBuilder:
             material_id=node.material_id,
             parent_entries=parent_entries,
             is_collision=False,
-            skin_bones=node.bones,
         )
 
     def build_shell_node(self, node: t.ShellNode, fallback: str) -> List[bpy.types.Object]:
@@ -182,48 +198,59 @@ class MeshBuilder:
         material_id: Optional[int],
         parent_entries: Sequence[t.ParentEntry],
         is_collision: bool,
-        skin_bones: Optional[Sequence[int]] = None,
     ) -> List[bpy.types.Object]:
         index_data: List[int] = list(getattr(node, "index_data", []) or [])
         vertex_data = list(getattr(node, "vertex_data", []) or [])
 
         if not index_data or not vertex_data:
             return []
-        if len(index_data) % 3 != 0:
+        # Cables and antennas are line lists; everything else is triangles.
+        corners = 2 if getattr(node, "primitive", None) == t.PRIMITIVE_LINES else 3
+        if len(index_data) % corners != 0:
             print(
                 f"[EDM] Warning: index count {len(index_data)} not divisible "
-                f"by 3 in {fallback_name!r}, skipping."
+                f"by {corners} in {fallback_name!r}, skipping."
             )
             return []
 
         fmt = _vertex_format_for(node, self._materials)
         uv_channels = _present_uv_channels(fmt)
 
-        slices = self._slice_per_parent(parent_entries, len(index_data))
+        skin = node if isinstance(node, t.SkinNode) and node.bones else None
+        influences: List[List[Tuple[int, float]]] = []
+        if skin is not None:
+            influences, vertex_data = self._pose_skin(skin, vertex_data, fmt)
+
+        slices = self._split_per_parent(
+            parent_entries, index_data, vertex_data, fmt, corners
+        )
 
         results: List[bpy.types.Object] = []
-        for slice_idx, (parent_entry, idx_start, idx_end) in enumerate(slices):
-            slice_indices = index_data[idx_start:idx_end]
+        for slice_idx, (parent_entry, slice_indices) in enumerate(slices):
             if not slice_indices:
                 continue
 
             obj_name = self._object_name(node, fallback_name, slice_idx, len(slices))
-            world_mat = self._world_matrix_for_parent(parent_entry.node)
-            is_mirror = world_mat.determinant() < -1e-6
-
             obj_and_used = self._make_blender_mesh(
                 obj_name,
                 vertex_data,
                 slice_indices,
                 fmt,
                 uv_channels,
-                is_mirror=is_mirror,
+                corners,
             )
             if obj_and_used is None:
                 continue
-            obj, used_vertices = obj_and_used
+            obj, used_indices = obj_and_used
 
-            obj.matrix_world = self._axis_mat @ world_mat
+            if skin is not None:
+                obj.matrix_world = self._axis_mat
+            else:
+                placement, shear = xf.split_shear(
+                    self._world_matrix_for_parent(parent_entry.node)
+                )
+                obj.data.transform(shear)
+                obj.matrix_world = self._axis_mat @ placement
             obj["edm_node_type"] = node.type
             obj["edm_parent_node"] = int(parent_entry.node)
             obj["edm_damage_arg"] = int(parent_entry.damage_arg)
@@ -249,8 +276,10 @@ class MeshBuilder:
                 else:
                     obj.data.materials.append(bl_mat)
 
-            if skin_bones is not None:
-                self._apply_skin_weights(obj, used_vertices, fmt, skin_bones)
+            if skin is not None:
+                self._apply_skin_weights(
+                    obj, [influences[i] for i in used_indices], skin.bones
+                )
 
             results.append(obj)
         return results
@@ -264,23 +293,73 @@ class MeshBuilder:
         return base
 
     @staticmethod
-    def _slice_per_parent(
+    def _split_per_parent(
         parents: Sequence[t.ParentEntry],
-        index_count: int,
-    ) -> List[Tuple[t.ParentEntry, int, int]]:
+        index_data: List[int],
+        vertex_data: Sequence[Tuple[float, ...]],
+        fmt: Optional[t.VertexFormat],
+        corners: int,
+    ) -> List[Tuple[t.ParentEntry, List[int]]]:
+        """Return the indices belonging to each parent entry."""
         if not parents:
-            return [(t.ParentEntry(node=-1), 0, index_count)]
+            return [(t.ParentEntry(node=-1), index_data)]
         if len(parents) == 1:
-            return [(parents[0], 0, index_count)]
-        slices: List[Tuple[t.ParentEntry, int, int]] = []
-        for i, entry in enumerate(parents):
-            start = max(0, entry.index_start)
-            if i + 1 < len(parents):
-                end = max(start, parents[i + 1].index_start)
-            else:
-                end = index_count
-            slices.append((entry, start, end))
+            return [(parents[0], index_data)]
+
+        # DCS picks the transform per vertex, from the 4th position float.
+        if fmt is not None and fmt.size_of(t.VertexFormat.POSITION) >= 4:
+            tag_at = fmt.offset_of(t.VertexFormat.POSITION) + 3
+            groups: List[List[int]] = [[] for _ in parents]
+            for i in range(0, len(index_data), corners):
+                face = index_data[i:i + corners]
+                tag = int(round(vertex_data[face[0]][tag_at]))
+                groups[tag if 0 <= tag < len(parents) else 0].extend(face)
+            return list(zip(parents, groups))
+
+        # No such channel: fall back to the index ranges. Each entry holds
+        # the *end* of its range.
+        slices: List[Tuple[t.ParentEntry, List[int]]] = []
+        start = 0
+        for entry in parents:
+            end = max(start, entry.index_start)
+            slices.append((entry, index_data[start:end]))
+            start = end
         return slices
+
+    def _pose_skin(
+        self,
+        node: t.SkinNode,
+        vertex_data: Sequence[Tuple[float, ...]],
+        fmt: Optional[t.VertexFormat],
+    ) -> Tuple[List[List[Tuple[int, float]]], List[Tuple[float, ...]]]:
+        """Move a skin's vertices to where its bones put them at rest.
+
+        Returns the per-vertex influences and the vertices in model space.
+        """
+        weight_offset = fmt.offset_of(t.VertexFormat.BONE_WEIGHTS) if fmt else -1
+        pos_off = max(0, fmt.offset_of(t.VertexFormat.POSITION)) if fmt else 0
+        nor_off = fmt.offset_of(t.VertexFormat.NORMAL) if fmt else -1
+        palette = [
+            self._world_matrix_for_parent(b) @ xf.inverse_bind_matrix(self._nodes[b])
+            if 0 <= b < len(self._nodes) else mathutils.Matrix.Identity(4)
+            for b in node.bones
+        ]
+
+        influences: List[List[Tuple[int, float]]] = []
+        posed: List[Tuple[float, ...]] = []
+        for vert_idx, vtx in enumerate(vertex_data):
+            infl = _skin_influences(node, vert_idx, weight_offset)
+            influences.append(infl)
+            matrix = palette[infl[0][0]] * infl[0][1]
+            for bone, weight in infl[1:]:
+                matrix = matrix + palette[bone] * weight
+            out = list(vtx)
+            out[pos_off:pos_off + 3] = matrix @ mathutils.Vector(vtx[pos_off:pos_off + 3])
+            if nor_off >= 0:
+                normal = matrix.to_3x3() @ mathutils.Vector(vtx[nor_off:nor_off + 3])
+                out[nor_off:nor_off + 3] = normal.normalized()
+            posed.append(tuple(out))
+        return influences, posed
 
     def _world_matrix_for_parent(self, parent_node_idx: int) -> mathutils.Matrix:
         if parent_node_idx < 0:
@@ -312,13 +391,11 @@ class MeshBuilder:
         index_data: Sequence[int],
         fmt: Optional[t.VertexFormat],
         uv_channels: Sequence[int],
-        is_mirror: bool,
-    ) -> Optional[Tuple[bpy.types.Object, List[Tuple[float, ...]]]]:
-        """Return ``(blender_object, used_vertex_tuples)`` or ``None``.
+        corners: int,
+    ) -> Optional[Tuple[bpy.types.Object, List[int]]]:
+        """Return ``(blender_object, used_indices)`` or ``None``.
 
-        The second element preserves the *raw* vertex tuples we kept (post
-        index-compression) so callers can subsequently extract bone weight
-        data without re-walking the original arrays.
+        ``used_indices[i]`` is the original index of the mesh's vertex ``i``.
         """
         used_indices = sorted({i for i in index_data if 0 <= i < len(vertex_data)})
         if not used_indices:
@@ -326,7 +403,7 @@ class MeshBuilder:
         remap = {old: new for new, old in enumerate(used_indices)}
         new_vertices = [vertex_data[i] for i in used_indices]
         new_indices = [remap[i] for i in index_data if i in remap]
-        if len(new_indices) < 3 or len(new_indices) % 3 != 0:
+        if len(new_indices) < corners or len(new_indices) % corners != 0:
             return None
 
         # Position offset
@@ -349,27 +426,28 @@ class MeshBuilder:
                 uvs_for_ch.append(uv if uv is not None else (0.0, 0.0))
             uv_data.append(uvs_for_ch)
 
-        faces = [
-            (new_indices[i], new_indices[i + 1], new_indices[i + 2])
-            for i in range(0, len(new_indices), 3)
+        cells = [
+            tuple(new_indices[i:i + corners])
+            for i in range(0, len(new_indices), corners)
         ]
-        if is_mirror:
-            faces = [(a, c, b) for (a, b, c) in faces]
-
         mesh = bpy.data.meshes.new(name)
-        mesh.from_pydata(positions, [], faces)
+        if corners == 2:
+            mesh.from_pydata(positions, cells, [])
+            mesh.update()
+            return bpy.data.objects.new(name, mesh), used_indices
+
+        if nor_off >= 0 and _is_wound_backwards(positions, normals, cells):
+            cells = [(a, c, b) for (a, b, c) in cells]
+        mesh.from_pydata(positions, [], cells)
         mesh.update()
 
         # Custom split normals — give materials a believable shading even
         # before the user manually adds a Smooth-by-Angle modifier.
-        if normals:
+        if nor_off >= 0:
             split_normals: List[Tuple[float, float, float]] = []
             for poly in mesh.polygons:
                 for loop_idx in poly.loop_indices:
-                    n = normals[mesh.loops[loop_idx].vertex_index]
-                    if is_mirror:
-                        n = (-n[0], -n[1], -n[2])
-                    split_normals.append(n)
+                    split_normals.append(normals[mesh.loops[loop_idx].vertex_index])
             try:
                 mesh.normals_split_custom_set(split_normals)
             except (RuntimeError, AttributeError):
@@ -390,57 +468,39 @@ class MeshBuilder:
                     uv_layer.data[loop_idx].uv = uvs[mesh.loops[loop_idx].vertex_index]
 
         obj = bpy.data.objects.new(name, mesh)
-        return obj, new_vertices
+        return obj, used_indices
 
     # ------------------------------------------------------- skinning ----
     def _apply_skin_weights(
         self,
         obj: bpy.types.Object,
-        used_vertices: Sequence[Tuple[float, ...]],
-        fmt: Optional[t.VertexFormat],
+        influences: Sequence[Sequence[Tuple[int, float]]],
         skin_bones: Sequence[int],
     ) -> None:
         """Create per-bone vertex groups and add an Armature modifier."""
-        if self._armature_obj is None or not skin_bones:
+        if self._armature_obj is None:
             return
 
-        # Map skin-local index (0..N-1) -> blender bone name.
-        local_to_bone_name: Dict[int, str] = {}
+        groups: Dict[int, bpy.types.VertexGroup] = {}
         for local_idx, scene_idx in enumerate(skin_bones):
             bone_name = self._bone_for_node.get(scene_idx)
-            if bone_name:
-                local_to_bone_name[local_idx] = bone_name
-
-        if not local_to_bone_name:
+            if bone_name is None:
+                continue
+            groups[local_idx] = (
+                obj.vertex_groups.get(bone_name) or obj.vertex_groups.new(name=bone_name)
+            )
+        if not groups:
             return
 
-        # Eagerly create vertex groups so ``add()`` doesn't have to test on
-        # each iteration.
-        vg_for_local: Dict[int, bpy.types.VertexGroup] = {}
-        for local_idx, bone_name in local_to_bone_name.items():
-            vg_for_local[local_idx] = obj.vertex_groups.new(name=bone_name)
+        for vert_idx, vertex_influences in enumerate(influences):
+            for local_idx, weight in vertex_influences:
+                group = groups.get(local_idx)
+                if group is not None:
+                    group.add([vert_idx], weight, "ADD")
 
-        # Walk every vertex and assign weights.
-        for vert_idx, vtx in enumerate(used_vertices):
-            bone_data = _bone_data_at(vtx, fmt)
-            if bone_data is None:
-                continue
-            indices, weights = bone_data
-            # Normalise weights so they sum to 1 (DCS's data already is, but
-            # it's cheap insurance against the occasional rounding drift).
-            total = sum(w for w in weights if w > 0.0) or 1.0
-            for local_bone_idx, weight in zip(indices, weights):
-                if weight <= 0.0:
-                    continue
-                vg = vg_for_local.get(local_bone_idx)
-                if vg is None:
-                    continue
-                vg.add([vert_idx], weight / total, "REPLACE")
-
-        # Armature modifier so the rig actually deforms the mesh.
+        obj.parent = self._armature_obj
+        obj.matrix_basis = mathutils.Matrix.Identity(4)
         modifier = obj.modifiers.new(name="Armature", type="ARMATURE")
         modifier.object = self._armature_obj
         modifier.use_vertex_groups = True
         modifier.use_bone_envelopes = False
-        # Parent so non-deforming transforms still follow.
-        obj.parent = self._armature_obj

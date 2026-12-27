@@ -4,9 +4,9 @@ High-level parser for the EDM container format.
 This module turns a binary `.edm` file into a fully populated
 :class:`ParsedEDM` object. The parser is intentionally permissive:
 
-  * unknown node types raise an exception **inside** their list-of-named-types
-    context (see :meth:`EDMFileParser._read_named_list`) so a single bad
-    sub-graph doesn't poison the entire import.
+  * a render item with an unknown layout is skipped: we scan forward to the
+    next item that parses completely (see :meth:`EDMFileParser._resync`), so
+    one bad item doesn't poison the entire import.
   * unknown material keys are warned about but don't abort.
   * v8 and v10 file structure differences are handled in one place
     (the string lookup table is loaded only for v10).
@@ -25,7 +25,7 @@ References
 from __future__ import annotations
 
 import math
-import os
+import re
 import struct
 from collections import OrderedDict
 from typing import Any, Callable, Dict, List, Optional, Tuple
@@ -65,6 +65,7 @@ class EDMFileParser:
 
     def __init__(self, fileobj):
         self.r = BinaryReader(fileobj)
+        self._material_count = 0
         self._dispatch: Dict[str, Callable[[], Any]] = self._build_dispatch()
 
     # ------------------------------------------------------------------ main
@@ -95,6 +96,8 @@ class EDMFileParser:
             raise EDMParseError(
                 f"Expected RootNode as first named type, got {type(root).__name__}"
             )
+
+        self._material_count = len(root.materials)
 
         # All transform / animation nodes in a flat list.
         node_count = self.r.uint()
@@ -153,135 +156,139 @@ class EDMFileParser:
             out[key] = value
         return out
 
-    # The render-item category names that bracket valid render-node
-    # entries. We use this set as the resync target when a single node
-    # within a category fails to parse cleanly.
-    _RECOVERY_TYPES_BY_CATEGORY = {
-        "RENDER_NODES":  ("model::RenderNode", "model::SkinNode",
-                          "model::FakeOmniLightsNode", "model::FakeSpotLightsNode",
-                          "model::FakeALSNode", "model::NumberNode"),
-        "SHELL_NODES":   ("model::ShellNode", "model::SegmentsNode"),
-        "LIGHT_NODES":   ("model::LightNode",),
-        "CONNECTORS":    ("model::Connector",),
-    }
+    # Render-item categories and the types that may appear in them.
+    _CATEGORIES = ("CONNECTORS", "LIGHT_NODES", "RENDER_NODES", "SHELL_NODES")
+    _ITEM_TYPES = (
+        "model::RenderNode", "model::SkinNode", "model::NumberNode",
+        "model::FakeOmniLightsNode", "model::FakeSpotLightsNode",
+        "model::FakeALSNode", "model::ShellNode", "model::SegmentsNode",
+        "model::LightNode", "model::Connector",
+    )
+    # What a misread item can raise: our own errors, a short read, a bad
+    # string index, or a struct mismatch.
+    _READ_ERRORS = (EDMParseError, EOFError, ValueError, struct.error)
 
     def _read_render_items(self) -> Dict[str, List[Any]]:
-        cat_count = self.r.uint()
         items: Dict[str, List[Any]] = {}
-        for _ in range(cat_count):
+        for _ in range(self.r.uint()):
+            if not self.r.remaining():
+                break   # some files end without their last categories
             cat_name = self.r.string()
-            bucket: List[Any] = []
-            items[cat_name] = bucket
-            try:
-                self._read_named_list_with_recovery(bucket, cat_name)
-            except Exception as exc:
-                print(
-                    f"[EDM] Warning: render-items category '{cat_name}' "
-                    f"stopped after {len(bucket)} item(s): {exc}"
-                )
-                # The cursor is now at an unknown offset; downstream
-                # categories cannot be trusted, so abort the rest.
+            bucket = items.setdefault(cat_name, [])
+            if not self._read_item_list(bucket, cat_name):
+                # The cursor is at an unknown offset; downstream categories
+                # cannot be trusted, so abort the rest.
                 break
         return items
 
-    def _read_named_list(self) -> List[Any]:
-        out: List[Any] = []
-        self._read_named_list_into(out)
-        return out
+    def _read_item_list(self, out: List[Any], category: str) -> bool:
+        """Read one category's items, skipping any whose layout is unknown.
 
-    def _read_named_list_into(self, out: List[Any]) -> None:
-        count = self.r.uint()
-        for _ in range(count):
-            out.append(self._read_named_type())
-
-    def _read_named_list_with_recovery(
-        self,
-        out: List[Any],
-        category: str,
-    ) -> None:
-        """Read a list<named_type> with cursor-resync on failure.
-
-        DCS occasionally ships .edm files whose ``model::NumberNode`` body
-        layout doesn't match the public spec (extra padding / control
-        data). When that happens, every subsequent named-type read will
-        be misaligned. Instead of giving up entirely, we scan forward
-        looking for the next known render-node-class type-name and
-        resync there, then continue. The number of nodes we successfully
-        recover this way is reported by the caller.
+        Returns False when the cursor could not be recovered.
         """
         count = self.r.uint()
-        recovery_types = self._RECOVERY_TYPES_BY_CATEGORY.get(category, ())
-        for _i in range(count):
+        for i in range(count):
+            start = self.r.tell()
+            if self._peek_string() in self._CATEGORIES:
+                break   # a skipped stretch held more than one item
+            problem = ""
+            type_name = "?"
             try:
-                out.append(self._read_named_type())
-                continue
-            except EDMParseError as exc:
-                if not recovery_types:
-                    raise
-                # Try to locate the next valid named-type in the v10
-                # lookup table. We rewind to the failure point and step
-                # forward in 4-byte windows.
-                if not self._try_resync_to(recovery_types):
-                    raise EDMParseError(
-                        f"could not resync after {exc} (gave up scanning)"
-                    )
-                # Resync succeeded — read this item normally.
-                try:
-                    out.append(self._read_named_type())
-                except EDMParseError:
-                    # Resynced to something invalid; bail out.
-                    raise
+                type_name = self._peek_string() or "?"
+                item = self._read_item()
+            except self._READ_ERRORS as exc:
+                problem = str(exc)
+                scan_from = start + 4
+            else:
+                out.append(item)
+                if self._at_item_boundary():
+                    continue
+                # The item itself is sound but is followed by data we don't
+                # know. Keep it and look for the next one.
+                problem = "unknown trailing data"
+                scan_from = self.r.tell()
+            print(
+                f"[EDM] Warning: {category} item {i + 1}/{count} "
+                f"({type_name}) at byte {start}: {problem}"
+            )
+            if not self._resync(scan_from):
+                print(
+                    f"[EDM] Warning: render-items category '{category}' "
+                    f"stopped after {len(out)} item(s)"
+                )
+                return False
+        return True
 
-    def _try_resync_to(
-        self,
-        valid_type_names: Tuple[str, ...],
-        max_window: int = 1 << 20,   # 1 MiB — large SkinNodes can be hundreds of KB
-    ) -> bool:
-        """Slide the cursor forward looking for a valid named-type index.
+    def _read_item(self) -> Any:
+        """Read one render item and check that its references make sense."""
+        item = self._read_named_type()
+        if isinstance(item, (t.RenderNode, t.SkinNode)):
+            if item.material_id >= self._material_count:
+                raise EDMParseError(f"material index {item.material_id} out of range")
+        if isinstance(item, (t.RenderNode, t.SkinNode, t.ShellNode)):
+            if item.index_data and max(item.index_data) >= len(item.vertex_data):
+                raise EDMParseError("vertex index out of range")
+        return item
 
-        We scan the next ``max_window`` bytes in single-byte increments
-        because the offset of the next valid named-type may not be
-        4-byte aligned. The first match wins — there is a tiny chance
-        of a false-positive (a stray 4-byte sequence that happens to
-        match one of the valid-type indices), but in practice all
-        production EDM files we've tested have at most one item ever
-        affected by this code path.
+    def _peek_string(self) -> Optional[str]:
+        """The string at the cursor (which doesn't move), or None."""
+        pos = self.r.tell()
+        try:
+            return self.r.string()
+        except self._READ_ERRORS:
+            return None
+        finally:
+            self.r.f.seek(pos)
 
-        Returns True if found (and the cursor is positioned ready to
-        consume that type-name). Otherwise leaves the cursor unchanged
-        and returns False.
+    def _at_item_boundary(self) -> bool:
+        """True where an item may start or a category / the file may end."""
+        if not self.r.remaining():
+            return True
+        name = self._peek_string()
+        # Any model:: type counts, so an item type we can't read is reported
+        # as itself rather than blamed on the item before it.
+        return name is not None and (
+            name in self._CATEGORIES or name.startswith("model::")
+        )
+
+    def _resync(self, start: int) -> bool:
+        """Move to the first offset from ``start`` where reading can resume.
+
+        A type name's table index is a small number that also occurs by
+        chance inside vertex data, so a match is only accepted if the whole
+        item parses from there and ends at another item boundary.
         """
-        if self.r.version != 10 or self.r.string_table is None:
-            return False
-        table = self.r.string_table
-        valid_set = set(valid_type_names)
-        valid_indices = {i for i, s in enumerate(table) if s in valid_set}
-        if not valid_indices:
-            return False
-
-        start = self.r.tell()
-        remaining = self.r.remaining()
-        window = min(max_window, max(0, remaining - 4))
-        if window <= 0:
+        names = self._ITEM_TYPES + self._CATEGORIES
+        if self.r.string_table is not None:
+            tokens = [
+                struct.pack("<I", i)
+                for i, s in enumerate(self.r.string_table) if s in names
+            ]
+        else:
+            tokens = [struct.pack("<I", len(n)) + n.encode("ascii") for n in names]
+        if not tokens:
             return False
 
-        # Read the whole window in one go so we don't slow ourselves down
-        # with millions of seek/read syscalls.
         self.r.f.seek(start)
-        blob = self.r.f.read(window + 4)
-
-        for offset in range(window):
-            idx = int.from_bytes(blob[offset:offset + 4], "little", signed=False)
-            if idx in valid_indices:
-                self.r.f.seek(start + offset)
-                if offset:
-                    print(
-                        f"[EDM] Recovered: skipped {offset} bytes of "
-                        f"unknown data and resynced to {table[idx]!r}"
-                    )
+        blob = self.r.read_raw(self.r.remaining())
+        # Lookahead, so that overlapping candidates are all tried.
+        pattern = re.compile(b"(?=" + b"|".join(map(re.escape, tokens)) + b")", re.DOTALL)
+        for match in pattern.finditer(blob):
+            pos = start + match.start()
+            self.r.f.seek(pos)
+            try:
+                if self._peek_string() in self._CATEGORIES:
+                    self.r.string()
+                    ok = self.r.uint() > 0 and self._peek_string() in self._ITEM_TYPES
+                else:
+                    self._read_item()
+                    ok = self._at_item_boundary()
+            except self._READ_ERRORS:
+                ok = False
+            if ok:
+                self.r.f.seek(pos)
+                print(f"[EDM] Recovered: skipped {match.start()} bytes of unknown data")
                 return True
-
-        self.r.f.seek(start)
         return False
 
     def _read_named_type(self) -> Any:
@@ -303,10 +310,12 @@ class EDMFileParser:
             "model::Property<osg::Vec2f>":      d(self._prop_vec2f),
             "model::Property<osg::Vec3f>":      d(self._prop_vec3f),
             "model::Property<osg::Vec4f>":      d(self._prop_vec4f),
+            "model::Property<osg::Vec3d>":      d(self._prop_vec3d),
             "model::Property<const char*>":     d(self._prop_string),
             "model::AnimatedProperty<float>":   d(self._anim_prop_float),
             "model::AnimatedProperty<osg::Vec2f>": d(self._anim_prop_vec2f),
             "model::AnimatedProperty<osg::Vec3f>": d(self._anim_prop_vec3f),
+            "model::AnimatedProperty<osg::Vec4f>": d(self._anim_prop_vec4f),
             "model::ArgumentProperty":          d(self._argument_property),
             # Keys (sometimes appear as named types in render_items maps)
             "model::Key<key::FLOAT>":           d(self._key_float),
@@ -389,6 +398,9 @@ class EDMFileParser:
     def _prop_vec4f(self) -> t.Property:
         return t.Property(self.r.string(), self.r.floats(4))
 
+    def _prop_vec3d(self) -> t.Property:
+        return t.Property(self.r.string(), self.r.vec3d())
+
     def _prop_string(self) -> t.Property:
         return t.Property(self.r.string(), self.r.string())
 
@@ -416,6 +428,12 @@ class EDMFileParser:
         keys = self._read_keyframe_list(lambda: self.r.floats(3))
         return t.AnimatedProperty(name=name, argument=arg, keys=keys)
 
+    def _anim_prop_vec4f(self) -> t.AnimatedProperty:
+        name = self.r.string()
+        arg = self.r.uint()
+        keys = self._read_keyframe_list(lambda: self.r.floats(4))
+        return t.AnimatedProperty(name=name, argument=arg, keys=keys)
+
     def _argument_property(self) -> t.ArgumentProperty:
         return t.ArgumentProperty(name=self.r.string(), argument=self.r.uint())
 
@@ -441,8 +459,9 @@ class EDMFileParser:
     # ------------------------------------------------------- scene nodes ---
     def _root_node(self) -> t.RootNode:
         name, version, props = self._read_base_node()
-        # In v8 there is one extra opaque uchar; v10 omits it.
-        if self.r.version == 8:
+        # v8 has one extra opaque uchar, as do the few v10 files whose root
+        # says __VERSION__ 2.
+        if self.r.version == 8 or props.get("__VERSION__") == 2:
             self.r.uchar()
         bbox_min = self.r.vec3d()
         bbox_max = self.r.vec3d()
@@ -528,16 +547,14 @@ class EDMFileParser:
         )
 
     def _number_node(self) -> t.NumberNode:
-        name, version, props = self._read_base_node()
-        # Layout outside the spec; observed value seems to be a uint.
-        value = self.r.uint()
-        return t.NumberNode(
-            type=t.NodeType.NUMBER.value,
-            name=name,
-            version=version,
-            props=props,
-            value=value,
-        )
+        """A complete RenderNode followed by a list of 16-byte controls."""
+        node = self._render_node()
+        controls = [
+            (self.r.int32(), self.r.float32(), self.r.uint(), self.r.float32())
+            for _ in range(self.r.uint())
+        ]
+        fields = {**vars(node), "type": t.NodeType.NUMBER.value}
+        return t.NumberNode(**fields, controls=controls)
 
     # ------------------------------------------- arg-animation nodes -------
     def _read_arg_anim_base(self) -> t.ArgAnimationBase:
@@ -564,7 +581,8 @@ class EDMFileParser:
     def _read_scale_arg_entry(self):
         arg = self.r.uint()
         count_a = self.r.uint()
-        keys_a = [t.AnimatedKey(self.r.double(), self.r.doubles(4)) for _ in range(count_a)]
+        # First list: orientation of the scale axes. Second: the scale itself.
+        keys_a = [t.AnimatedKey(self.r.double(), self.r.quaternion_xyzw()) for _ in range(count_a)]
         count_b = self.r.uint()
         keys_b = [t.AnimatedKey(self.r.double(), self.r.doubles(3)) for _ in range(count_b)]
         return arg, (keys_a, keys_b)
@@ -605,12 +623,14 @@ class EDMFileParser:
 
         count = self.r.uint()
         vis_data = [_vis_arg() for _ in range(count)]
+        matrix = self.r.matrixf() if props.get("__VERSION__") == 1 else ()
         return t.ArgVisibilityNode(
             type=t.NodeType.ARG_VISIBILITY.value,
             name=name,
             version=version,
             props=props,
             vis_data=vis_data,
+            matrix=matrix,
         )
 
     # ------------------------------------------------ render-item helpers --
@@ -636,13 +656,14 @@ class EDMFileParser:
         # Slice into per-vertex tuples.
         return [tuple(flat[i:i + stride]) for i in range(0, len(flat), stride)]
 
-    def _read_index_data(self) -> List[int]:
+    def _read_index_data(self) -> Tuple[int, List[int]]:
+        """Return ``(primitive type, indices)``."""
         data_type = self.r.uchar()
         entries = self.r.uint()
-        # Spec says this is "0, 1 or 5" — most commonly 5; we don't use it.
-        self.r.uint()
-        if entries == 0:
-            return []
+        primitive = self.r.uint()
+        return primitive, self._read_indices(data_type, entries)
+
+    def _read_indices(self, data_type: int, entries: int) -> List[int]:
         if data_type == 0:
             return list(self.r.uchars(entries))
         if data_type == 1:
@@ -662,7 +683,7 @@ class EDMFileParser:
         material_id = self.r.uint()
         parents = self._read_parent_data()
         vertex_data = self._read_vertex_data()
-        index_data = self._read_index_data()
+        primitive, index_data = self._read_index_data()
         return t.RenderNode(
             type=t.NodeType.RENDER.value,
             name=name,
@@ -672,6 +693,7 @@ class EDMFileParser:
             parents=parents,
             vertex_data=vertex_data,
             index_data=index_data,
+            primitive=primitive,
         )
 
     def _skin_node(self) -> t.SkinNode:
@@ -681,8 +703,10 @@ class EDMFileParser:
         bone_count = self.r.uint()
         bones = list(self.r.uints(bone_count))
         self.r.uint()  # post-bone unknown
+        vertex_start = self.r.tell()
         vertex_data = self._read_vertex_data()
-        index_data = self._read_index_data()
+        joints = self._read_joints(vertex_start)
+        primitive, index_data = self._read_index_data()
         return t.SkinNode(
             type=t.NodeType.SKIN.value,
             name=name,
@@ -691,15 +715,32 @@ class EDMFileParser:
             material_id=material_id,
             bones=bones,
             vertex_data=vertex_data,
+            joints=joints,
             index_data=index_data,
+            primitive=primitive,
         )
+
+    def _read_joints(self, vertex_start: int) -> List[Tuple[int, ...]]:
+        """Bone indices of a skin: four bytes in the 4th float of each vertex.
+
+        Read from the raw bytes because, taken as floats, such small values
+        are denormals, which Blender's Python flushes to zero.
+        """
+        end = self.r.tell()
+        self.r.f.seek(vertex_start)
+        count, stride = self.r.uints(2)
+        raw = self.r.read_raw(count * stride * 4)
+        self.r.f.seek(end)
+        if stride < 4:
+            return []
+        return [tuple(raw[i + 12:i + 16]) for i in range(0, len(raw), stride * 4)]
 
     def _shell_node(self) -> t.ShellNode:
         name, version, props = self._read_base_node()
         parent = self.r.uint()
         vertex_format = self._read_vertex_format()
         vertex_data = self._read_vertex_data()
-        index_data = self._read_index_data()
+        _primitive, index_data = self._read_index_data()
         return t.ShellNode(
             type=t.NodeType.SHELL.value,
             name=name,
@@ -756,6 +797,8 @@ class EDMFileParser:
 
     def _fake_spot_lights(self) -> t.FakeLightsNode:
         name, version, props = self._read_base_node()
+        # Layout 2 appends a direction (3 floats) to each light.
+        record_size = 77 if props.get("__VERSION__") == 2 else 65
         self.r.uint()  # unknown_start
         self.r.uint()  # material_ish
         ctrl_count = self.r.uint()
@@ -764,8 +807,7 @@ class EDMFileParser:
             self.r.uint()       # unknownA
             self.r.floats(3)    # unknownB
         data_count = self.r.uint()
-        for _ in range(data_count):
-            self.r.read_raw(65)  # 64 + 1 trailing byte per spec
+        self.r.read_raw(data_count * record_size)
         return t.FakeLightsNode(
             type=t.NodeType.FAKE_SPOT.value,
             name=name,

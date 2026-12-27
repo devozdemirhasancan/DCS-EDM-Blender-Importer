@@ -17,7 +17,7 @@ Logical phases:
    modifier" approach so static and animated meshes follow the rig with
    one mechanism. See :func:`_attach_to_rig`.
 7. **Place extras** (connectors, lights), bone-parented when applicable.
-8. **Apply visibility actions** to the right Blender objects.
+8. **Hide** coarser LODs and parts switched off by an argument.
 """
 
 from __future__ import annotations
@@ -32,11 +32,12 @@ import mathutils
 
 from ..edm import parse_edm, types as t
 from ..edm.parser import EDMParseError
-from .armature import ArmatureBuilder, apply_visibility_actions
+from .armature import ArmatureBuilder
 from .extras import create_connector, create_light
 from .materials import MaterialBuilder
 from .meshes import MeshBuilder
 from .textures import TextureResolver
+from .visibility import apply_visibility
 from . import transforms as xf
 
 
@@ -127,7 +128,12 @@ def import_edm(
     arm_builder: Optional[ArmatureBuilder] = None
     if options.import_rig:
         try:
-            arm_builder = ArmatureBuilder(parsed.nodes, axis_mat, collection, model_name)
+            skin_nodes = {
+                b for n in parsed.render_nodes if isinstance(n, t.SkinNode) for b in n.bones
+            }
+            arm_builder = ArmatureBuilder(
+                parsed.nodes, axis_mat, collection, model_name, skin_nodes
+            )
             arm_builder.build()
         except Exception:
             print("[EDM] Warning: rig build failed; continuing without armature.")
@@ -147,7 +153,7 @@ def import_edm(
             arm_builder.armature, arm_builder.bone_for_node
         )
 
-    obj_for_node: Dict[int, bpy.types.Object] = {}
+    objects: List[bpy.types.Object] = []
     n_meshes = 0
 
     for i, node in enumerate(parsed.render_nodes):
@@ -160,7 +166,7 @@ def import_edm(
         for obj in objs:
             n_meshes += 1
             _attach_to_rig(obj, parsed.nodes, arm_builder)
-            _record_obj_for_node(obj, obj_for_node)
+            objects.append(obj)
 
     if options.import_shells:
         for i, node in enumerate(parsed.shell_nodes):
@@ -169,7 +175,7 @@ def import_edm(
                 for obj in objs:
                     n_meshes += 1
                     _attach_to_rig(obj, parsed.nodes, arm_builder)
-                    _record_obj_for_node(obj, obj_for_node)
+                    objects.append(obj)
 
     n_connectors = 0
     if options.import_connectors:
@@ -177,7 +183,7 @@ def import_edm(
             if isinstance(connector, t.Connector):
                 obj = create_connector(connector, parsed.nodes, axis_mat, collection)
                 _attach_extra_to_bone(obj, parsed.nodes, arm_builder)
-                _record_obj_for_node(obj, obj_for_node)
+                objects.append(obj)
                 n_connectors += 1
 
     n_lights = 0
@@ -187,15 +193,21 @@ def import_edm(
                 obj = create_light(light, parsed.nodes, axis_mat, collection)
                 if obj is not None:
                     _attach_extra_to_bone(obj, parsed.nodes, arm_builder)
-                    _record_obj_for_node(obj, obj_for_node)
+                    objects.append(obj)
                     n_lights += 1
 
-    if options.import_animations and arm_builder is not None:
-        try:
-            apply_visibility_actions(parsed.nodes, obj_for_node, model_name)
-        except Exception:
-            print("[EDM] Warning: visibility action build failed.")
-            traceback.print_exc()
+    n_hidden = 0
+    try:
+        n_hidden = apply_visibility(
+            objects,
+            parsed.nodes,
+            lod_lookup,
+            model_name,
+            animate=options.import_animations and arm_builder is not None,
+        )
+    except Exception:
+        print("[EDM] Warning: hiding inactive parts failed.")
+        traceback.print_exc()
 
     if context.object is not None:
         try:
@@ -208,7 +220,8 @@ def import_edm(
     elapsed = time.time() - started_at
     print(
         f"[EDM] Done in {elapsed:.2f}s  "
-        f"meshes={n_meshes}  lights={n_lights}  connectors={n_connectors}"
+        f"meshes={n_meshes}  lights={n_lights}  connectors={n_connectors}  "
+        f"hidden={n_hidden}"
     )
     if arm_builder and arm_builder._actions:
         print(
@@ -260,15 +273,6 @@ def _build_lod_lookup(nodes: Sequence) -> Dict[int, Tuple[float, float]]:
     return lookup
 
 
-def _record_obj_for_node(
-    obj: bpy.types.Object,
-    obj_for_node: Dict[int, bpy.types.Object],
-) -> None:
-    parent_node = int(obj.get("edm_parent_node", -1))
-    if parent_node >= 0:
-        obj_for_node[parent_node] = obj
-
-
 def _attach_to_rig(
     obj: bpy.types.Object,
     nodes: Sequence,
@@ -300,17 +304,17 @@ def _attach_to_rig(
     parent_node = int(obj.get("edm_parent_node", -1))
     if parent_node < 0:
         return
-    bone_idx = _first_rig_ancestor(parent_node, nodes, arm_builder.bone_for_node)
-    if bone_idx < 0 or bone_idx not in arm_builder.bone_for_node:
+    bone_idx = xf.first_rig_ancestor(parent_node, nodes, arm_builder.bone_for_node)
+    if bone_idx < 0:
         return
 
     bone_name = arm_builder.bone_for_node[bone_idx]
     arm = arm_builder.armature
 
     # Preserve the world matrix we already computed (axis_mat @ world_mat).
-    world_mat = obj.matrix_world.copy()
+    local = arm.matrix_world.inverted() @ obj.matrix_world
     obj.parent = arm
-    obj.matrix_world = world_mat
+    obj.matrix_basis = local
 
     # Single full-weight vertex group + Armature modifier so the mesh
     # follows the bone for every keyframe of every action.
@@ -333,40 +337,26 @@ def _attach_extra_to_bone(
 
     We *can't* use the vertex-group-with-modifier trick on Empty/Light
     objects because they have no mesh, so we fall back to a classic
-    ``parent_type='BONE'`` parenting and re-apply the world matrix once
-    parenting is in place — this lets Blender compute the correct
-    ``matrix_parent_inverse`` automatically.
+    ``parent_type='BONE'`` parenting. Children of a bone hang from its
+    tail; ``matrix_parent_inverse`` cancels that, using the rest pose so
+    the result doesn't depend on the current frame.
     """
     if arm_builder is None or arm_builder.armature is None:
         return
     parent_node = int(obj.get("edm_parent_node", -1))
     if parent_node < 0:
         return
-    bone_idx = _first_rig_ancestor(parent_node, nodes, arm_builder.bone_for_node)
-    if bone_idx < 0 or bone_idx not in arm_builder.bone_for_node:
+    bone_idx = xf.first_rig_ancestor(parent_node, nodes, arm_builder.bone_for_node)
+    if bone_idx < 0:
         return
     bone_name = arm_builder.bone_for_node[bone_idx]
     arm = arm_builder.armature
+    bone = arm.data.bones[bone_name]
 
-    world_mat = obj.matrix_world.copy()
+    local = arm.matrix_world.inverted() @ obj.matrix_world
     obj.parent = arm
     obj.parent_type = "BONE"
     obj.parent_bone = bone_name
-    obj.matrix_world = world_mat
-
-
-def _first_rig_ancestor(
-    node_idx: int,
-    nodes: Sequence,
-    bone_for_node: Dict[int, str],
-) -> int:
-    """Walk up the parent chain, returning the first node that has a bone."""
-    seen: set = set()
-    while 0 <= node_idx < len(nodes):
-        if node_idx in seen:
-            return -1
-        seen.add(node_idx)
-        if node_idx in bone_for_node:
-            return node_idx
-        node_idx = getattr(nodes[node_idx], "parent_idx", -1)
-    return -1
+    tail = bone.matrix_local @ mathutils.Matrix.Translation((0.0, bone.length, 0.0))
+    obj.matrix_parent_inverse = tail.inverted()
+    obj.matrix_basis = local

@@ -35,6 +35,10 @@ jobs:
         run: |
           python -m compileall dcs_edm_importer
 
+      - name: Run regression tests (synthetic file)
+        run: |
+          python tests/test_synthetic.py
+
       - name: Run parser smoke test (only if .edm fixtures present)
         run: |
           if compgen -G "*.edm" > /dev/null; then

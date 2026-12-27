@@ -131,7 +131,8 @@ class VertexFormat:
       * 0 -> position (typically 4 floats; the 4th is the parent index)
       * 1 -> normal   (3 floats)
       * 4 -> UV0      (2 floats)
-      * 21 -> bone weights (4 floats, paired with bone indices)
+      * 21 -> bone weights (4 floats; the matching bone indices are four
+              bytes packed into the 4th position float)
       * etc.
     """
     channels: Tuple[int, ...]
@@ -255,11 +256,6 @@ class BillboardNode(_NodeBase):
 
 
 @dataclass
-class NumberNode(_NodeBase):
-    value: int = 0
-
-
-@dataclass
 class ArgAnimationBase:
     """The 'tf_*' transform header common to every ArgAnimationNode."""
     matrix: Matrix4x4 = ()
@@ -274,6 +270,7 @@ class ArgAnimationNode(_NodeBase):
     base: ArgAnimationBase = field(default_factory=ArgAnimationBase)
     pos_data: List[Tuple[int, List[AnimatedKey]]] = field(default_factory=list)
     rot_data: List[Tuple[int, List[AnimatedKey]]] = field(default_factory=list)
+    # (argument, (scale-axis orientation keys [wxyz], scale keys [xyz]))
     scale_data: List[Tuple[int, Tuple[List[AnimatedKey], List[AnimatedKey]]]] = field(default_factory=list)
     bone_transform: Optional[Matrix4x4] = None  # only on ArgAnimatedBone
 
@@ -282,6 +279,7 @@ class ArgAnimationNode(_NodeBase):
 class ArgVisibilityNode(_NodeBase):
     # List of (argument, [(frame_start, frame_end), ...])
     vis_data: List[Tuple[int, List[Tuple[float, float]]]] = field(default_factory=list)
+    matrix: Matrix4x4 = ()   # only in layout __VERSION__ == 1
 
 
 # ---------------------------------------------------------------------------
@@ -289,9 +287,18 @@ class ArgVisibilityNode(_NodeBase):
 # ---------------------------------------------------------------------------
 
 
+# Values of the index block's primitive field (OpenGL-like numbering).
+PRIMITIVE_LINES = 1
+PRIMITIVE_TRIANGLES = 5
+
+
 @dataclass
 class ParentEntry:
-    """One entry in the multi-parent table of a RenderNode."""
+    """One entry in the multi-parent table of a RenderNode.
+
+    With several parents, each vertex names its entry in the 4th position
+    float; ``index_start`` is zero for every entry in recent files.
+    """
     node: int
     index_start: int = 0
     damage_arg: int = -1
@@ -303,14 +310,25 @@ class RenderNode(_NodeBase):
     parents: List[ParentEntry] = field(default_factory=list)
     vertex_data: List[Tuple[float, ...]] = field(default_factory=list)
     index_data: List[int] = field(default_factory=list)
+    primitive: int = 5   # see PRIMITIVE_* below
+
+
+@dataclass
+class NumberNode(RenderNode):
+    """A RenderNode whose UVs are scrolled by arguments (tail numbers, drums)."""
+    # (int, float, argument, float) per control
+    controls: List[Tuple[int, float, int, float]] = field(default_factory=list)
 
 
 @dataclass
 class SkinNode(_NodeBase):
     material_id: int = 0
+    # bones[0] is the mesh's own control bone; joint value k means bones[k + 1].
     bones: List[int] = field(default_factory=list)
     vertex_data: List[Tuple[float, ...]] = field(default_factory=list)
+    joints: List[Tuple[int, int, int, int]] = field(default_factory=list)
     index_data: List[int] = field(default_factory=list)
+    primitive: int = 5
 
 
 @dataclass

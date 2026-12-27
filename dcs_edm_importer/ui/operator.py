@@ -37,7 +37,7 @@ class EDM_OT_Import(Operator, ImportHelper):
     # ----- import options exposed as Blender properties --------------------
     apply_y_up: BoolProperty(
         name="DCS Y-up Correction",
-        description="Rotate -90° around X so DCS Y-up models stand upright in Blender (Z-up)",
+        description="Rotate +90° around X so DCS Y-up models stand upright in Blender (Z-up)",
         default=True,
     )
     create_collection: BoolProperty(

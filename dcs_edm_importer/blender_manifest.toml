@@ -10,7 +10,7 @@
 schema_version = "1.0.0"
 
 id = "dcs_edm_importer"
-version = "0.3.0"
+version = "0.3.2"
 name = "DCS World EDM Importer"
 tagline = "Import DCS World EDM models with materials, rig, skin weights and animations"
 maintainer = "devozdemirhasancan"
