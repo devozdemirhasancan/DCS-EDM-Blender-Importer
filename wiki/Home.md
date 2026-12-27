@@ -37,7 +37,7 @@ community recipes.
 - ✅ Modular package (12 modules vs. one 1,167-line file)
 - ✅ Skin weights via vertex groups + Armature modifier
 - ✅ Multi-UV layer support
-- ✅ NumberNode resync heuristic (recovers entire models that previously partial-imported)
+- ✅ NumberNode support, and recovery from items with an unknown layout
 - ✅ MATERIAL_NAME-aware shader presets (glass, chrome, mirror, self-illum)
 - ✅ LOD metadata as object custom properties
 - ✅ Connectors → Empty (Cube)

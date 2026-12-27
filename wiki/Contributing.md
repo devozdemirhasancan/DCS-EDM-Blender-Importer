@@ -11,7 +11,7 @@ this wiki page is a quick orientation.
   `dcs_edm_importer/blender/materials.py` is small. If a particular
   material category looks wrong, drop a comment on its source data.
 - **Sample `.edm` regression files** — anything weird, broken, or
-  exotic helps us extend the resync heuristic and edge-case coverage.
+  exotic helps us extend format support and edge-case coverage.
   Tiny files are fine.
 - **Documentation** — if anything in this wiki or the Pages site is
   unclear, just edit the markdown and open a PR.
@@ -24,18 +24,13 @@ this wiki page is a quick orientation.
   `indexA` / `indexB` cross-checks and reconstructing the v10 string
   lookup. Big project, ideally a separate `dcs_edm_importer.writer`
   sibling package.
-- **Animation transform chain completeness** — `Quat2` and the matrix
-  translation component aren't applied yet. Tested by importing
-  modules with non-default `Quat2` values (rare).
-- **NumberNode body layout** — currently we skip past it via the
-  resync heuristic. Reverse-engineering the actual layout would let
-  us extract whatever data is in there (probably render-control hints
-  related to `model::RNControlNode`).
+- **Combining arguments** — DCS multiplies the movements of several
+  arguments inside one node; we export one Blender action per argument.
 
 ## Workflow
 
 1. Fork, branch, edit.
-2. Run `python tests/test_parser.py` against any `.edm` files you have
+2. Run `python tests/test_synthetic.py`, and `python tests/test_parser.py` against any `.edm` files you have
    handy.
 3. If it touches `bpy`, sanity-test in Blender too.
 4. Commit with a conventional-commit style message

@@ -7,6 +7,8 @@ listed and works (or doesn't), please open a PR adding it!
 
 | Blender | Add-on version | Status |
 | ------- | -------------- | ------ |
+| 5.3     | 0.3.2          | ✅ Tested with models made by ED's Blender exporter |
+| 4.5 LTS | 0.3.2          | ✅ Tested with models made by ED's Blender exporter |
 | 4.4 LTS | 0.2.0          | ✅ Tested |
 | 4.3     | 0.2.0          | ✅ Tested |
 | 4.2 LTS | 0.2.0          | ✅ Tested (uses Extension manifest) |
@@ -19,7 +21,7 @@ listed and works (or doesn't), please open a PR adding it!
 | Module                       | File(s)                          | Result                                                                  |
 | ---------------------------- | -------------------------------- | ----------------------------------------------------------------------- |
 | F-16C Viper (BlinkD/standard)| `f-16c_bl50.edm`                 | ✅ Full import — 296 render nodes, 16 lights, 20 connectors, 297 mats   |
-| F-16C Viper (ED-modified)    | `f-16c_bl50_ED.edm`              | ✅ Full import via NumberNode resync — 319 render nodes recovered       |
+| F-16C Viper (ED-modified)    | `f-16c_bl50_ED.edm`              | ✅ Full import with 0.3.0 (via recovery) — 319 render nodes              |
 | F-16C cockpit                | `Cockpit_F-16C.edm`              | ✅ Full import (per legacy 0.1 testing)                                 |
 
 ## Reporting compatibility

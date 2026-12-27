@@ -8,10 +8,9 @@ permalink: /troubleshooting/
 # Troubleshooting
 {: .no_toc }
 
-Common problems and how to diagnose them. Open Blender's system console
-first (Window → Toggle System Console on Windows, or run Blender from a
-terminal on macOS / Linux) — the importer prints every interesting
-event prefixed with `[EDM]`.
+The importer writes its messages to the system console, prefixed with `[EDM]`.
+On Windows, open it with **Window → Toggle System Console**. On macOS and
+Linux, start Blender from a terminal.
 {: .fs-5 .fw-300 }
 
 1. TOC
@@ -19,127 +18,86 @@ event prefixed with `[EDM]`.
 
 ---
 
-## "Nothing imports / scene is empty"
+## Parts are misplaced or rotated
 
-Check the system console. The most common reasons:
+Versions before 0.3.2 placed some parts incorrectly. Update the add-on and
+import the model again. If parts are still misplaced,
+[report the problem](#reporting-a-problem).
 
-- The file isn't a valid EDM. The parser prints
-  `Not an EDM file (magic=...)` when the first three bytes aren't
-  `b'EDM'`. (Some users accidentally pick `.edm.bak` or `.7z` files.)
-- The EDM version isn't 8 or 10. Newer beta builds occasionally bump
-  the version; please [open an issue](https://github.com/devozdemirhasancan/DCS-EDM-Blender-Importer/issues)
-  with the file's version number.
-- The `.edm` parsed fine but every render node lives under an unknown
-  ancestor type. The parser logs `[EDM] Recovered: skipped N bytes...`
-  in this case — see "Partial import" below.
+## The model is upside down
 
-## "Textures are missing"
+Versions before 0.3.2 rotated models in the wrong direction. Update the add-on
+and import the model again.
 
-The console will show one warning line per missing texture:
+With a current version, check that **DCS Y-up Correction** is enabled in the
+import options.
+
+## Parts are missing
+
+Some parts are hidden on purpose: lower levels of detail, and parts that DCS
+World does not show when every argument is 0. See
+[Hidden parts]({{ site.baseurl }}/usage/#hidden-parts).
+
+If only connectors or a few meshes appear, look for messages like these in the
+console:
+
+```
+[EDM] Warning: RENDER_NODES item 11/319 (model::SomeNode) at byte 1665269: ...
+[EDM] Recovered: skipped 3642 bytes of unknown data
+```
+
+They mean that the file contains data the importer does not know. The importer
+continues with the next item it can read. If the console says `stopped after N
+item(s)`, the rest of that category could not be read. In both cases, please
+report the problem.
+
+## Nothing is imported
+
+The console shows the reason:
+
+- `Not an EDM file`: the selected file is not an EDM model.
+- `Unsupported EDM version`: only versions 8 and 10 are supported.
+
+## Textures are missing
+
+The console lists every texture that was not found:
 
 ```
 [EDM] Texture not found on disk: 'f16_bl50_main_1'
 ```
 
-Cross-reference the name against your DCS install. Common fixes:
+Set **Extra Texture Folder** to the folder or livery that contains the file.
+See [Texture search]({{ site.baseurl }}/usage/#texture-search) for the places
+that are searched.
 
-- Set the **Extra Texture Folder** option on the import dialog to a
-  mod's `textures/` directory.
-- Verify the textures actually exist on disk (some DCS modules ship
-  textures inside `.zip` archives that DCS unpacks at runtime).
-- The importer searches case-insensitively, but it will not look
-  inside .zip files. If your textures are still packed, extract them
-  first.
+## Materials look flat or grey
 
-## "Model is upside down / sideways"
+If the textures were found, the material type probably has no preset yet. The
+imported texture is still available in the Shader Editor. Please report the
+name of the material.
 
-DCS uses Y-up internally. The importer applies a -90° X rotation to
-correct for Blender's Z-up world by default. If you want raw Y-up
-geometry (e.g. for round-tripping back to DCS), turn off the
-**DCS Y-up Correction** option on the import dialog.
+## Animations look wrong
 
-## "Animated parts are at the origin"
+Versions before 0.3.2 applied animations incompletely. Update the add-on and
+import the model again.
 
-This was the v0.1 behaviour and is fixed in v0.2+ — make sure you're
-using the modular package and not the legacy single-file. The parent
-chain is now applied to every render node's world matrix.
+If several arguments move the same bone, combining their actions may differ
+from DCS World. Check them one at a time.
 
-If you're using v0.2+ and a part is still wrong, it's most likely an
-`ArgAnimationNode` whose `quat2` is non-identity (rare, but observed
-in some ejection seats). Open an issue with the offending file.
+## The import is slow
 
-## "Mesh deforms strangely when I scrub the timeline"
+Large models can take a while, and most of the time is often spent searching
+for textures. Turning off **Import Animations** and **Import Lights** reduces
+the work.
 
-The animation transform chain in the spec
-(`mat * Translate(pos) * Quat1 * keyRot * Scale`) is partially applied
-in this version — keyframe rotations correctly compose with `Quat1`
-but `Quat2` and the matrix's translation component are still pending.
-For most aircraft control surfaces this is invisible; for parts whose
-file-stored rest pose is far from identity it may shift slightly.
+## Reporting a problem
 
-Workaround: bake the offending bone, or set the animation track to
-muted and use the static rest pose.
+Open an [issue](https://github.com/devozdemirhasancan/DCS-EDM-Blender-Importer/issues)
+and include:
 
-## "Partial import: 11 of 319 render nodes" (or similar)
+- The add-on version and the Blender version
+- The name of the aircraft or mod and the path of the `.edm` file
+- The complete console output of the import
+- A screenshot of the result
 
-Recovery banner. The console shows:
-
-```
-[EDM] Recovered: skipped 3642 bytes of unknown data and resynced to 'model::SkinNode'
-[EDM] Recovered: skipped 2325 bytes of unknown data and resynced to 'model::SkinNode'
-...
-```
-
-The parser hit an unknown layout (typically `model::NumberNode` with
-extra render-control data not in the public spec) and scanned forward
-to find the next valid render-item type. **As long as the recovery
-banner appears, all subsequent items WERE imported** — the warning
-about "stopped after N item(s)" only fires when the resync completely
-fails.
-
-If the resync fails:
-
-1. Run `python tests/probe_numbernode.py` against the file (the script
-   prints a hex dump of the area surrounding the failure).
-2. Open an issue with that dump attached.
-
-## "Blender freezes during import"
-
-Very large modules (~70 MB+) take 1-2 seconds to parse and another 3-5
-seconds to build all the meshes/materials. If Blender is frozen for
-longer than ~30 seconds:
-
-- Are you importing inside a scene with thousands of existing objects?
-  The "Wrap in Collection" option helps because it batches all the new
-  objects under a single parent.
-- Is your DCS install on a slow drive? Texture lookup walks several
-  directories; a slow drive turns that into the bottleneck.
-- As a fast workaround: turn off **Import Animations** and
-  **Import Lights** to skip the most expensive phases.
-
-## "All my materials look like flat gray plastic"
-
-Two likely causes:
-
-1. The textures didn't load (see "Textures are missing" above).
-2. The material's `MATERIAL_NAME` is one we don't yet have a preset
-   for. The full mapping is in `dcs_edm_importer/blender/materials.py`
-   under `_GLASS_MATERIALS`, `_METALLIC_MATERIALS`, etc. PRs welcome
-   for new presets!
-
-Even with a missing preset, the diffuse texture should load — check
-the material in the Shader editor; if there's an Image node but no
-texture, it's a path/permission issue.
-
-## Reporting a bug
-
-When opening an issue, please include:
-
-- The **EDM file** (or a small reproducer if the file is huge).
-- The **full console output** from the import — especially any `[EDM]`
-  lines and tracebacks.
-- Your **Blender version** (`Help → About` or the splash screen).
-- Your **OS** and the path you installed DCS to.
-
-A 30-second screencast of the import going wrong is gold for
-reproducing GUI-side issues.
+Attach the model only if you have the right to share it.

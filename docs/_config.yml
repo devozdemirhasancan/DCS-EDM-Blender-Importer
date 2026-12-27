@@ -7,10 +7,10 @@
 #   * Looks at home on both desktop and mobile
 #   * Actively maintained, easy to override
 
-title: DCS EDM Blender Importer
+title: DCS EDM Importer for Blender
 description: >
-  Import Eagle Dynamics' DCS World .edm 3-D models directly into Blender 4.x
-  with full materials, textures, rig and DCS-argument-driven animations.
+  Import DCS World .edm models into Blender with materials, textures, armature
+  and argument-driven animation.
 
 # Replace with your GitHub Pages URL when deploying.
 url: https://devozdemirhasancan.github.io
@@ -50,8 +50,8 @@ aux_links_new_tab: true
 # Footer
 footer_content: >
   Released under the MIT License.
-  DCS World and the EDM format are property of Eagle Dynamics SA. This
-  add-on is community-developed and not affiliated with Eagle Dynamics.
+  DCS World and the EDM format are the property of Eagle Dynamics SA. This is
+  a community project and is not affiliated with Eagle Dynamics.
 
 # Colour scheme — just-the-docs supports `light`, `dark`, or any custom
 # entry under `_sass/color_schemes/`.

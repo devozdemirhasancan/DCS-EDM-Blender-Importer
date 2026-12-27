@@ -8,7 +8,7 @@ permalink: /development/
 # Development
 {: .no_toc }
 
-Contributing patches, running the test suite, releasing new versions.
+Setting up a development environment, running the tests and releasing.
 {: .fs-5 .fw-300 }
 
 1. TOC
@@ -23,32 +23,37 @@ git clone https://github.com/devozdemirhasancan/DCS-EDM-Blender-Importer.git
 cd DCS-EDM-Blender-Importer
 ```
 
-You'll need:
+Requirements:
 
 - **Python 3.10+** for the parser tests (no third-party libs required).
 - **PowerShell 5.1+** to run `build.ps1`.
 - **Blender 4.0+** for end-to-end testing.
 
-A useful symlink lets your edits take effect on every Blender "Reload
-Scripts" without re-zipping:
+Link the source folder into Blender so that changes do not require a new
+package:
 
 ```powershell
 New-Item -ItemType SymbolicLink `
-  -Path "$env:APPDATA\Blender Foundation\Blender\4.2\scripts\addons\dcs_edm_importer" `
+  -Path "$env:APPDATA\Blender Foundation\Blender\4.5\scripts\addons\dcs_edm_importer" `
   -Target "$pwd\dcs_edm_importer"
 ```
 
 ## Running the tests
 
 ```bash
-python tests/test_parser.py            # smoke test: every .edm parses
-python tests/test_data_integrity.py    # spot-checks dataclass fields
+python tests/test_synthetic.py         # parser, on a generated model
+python tests/test_parser.py            # every .edm file in the repository root
+python tests/test_data_integrity.py    # field checks on those files
+
+# Parser and scene: also imports the generated model
+blender -b --factory-startup --python-exit-code 1 --python tests/test_synthetic.py
 ```
 
-Neither test requires Blender — they exercise only `dcs_edm_importer.edm`.
+Only the last command requires Blender. Run it before submitting changes to
+`dcs_edm_importer/blender`.
 
-CI runs the smoke test on every push and PR against Python 3.10 and
-3.11 — see
+CI runs the parser tests with Python 3.10 and 3.11 on every push and pull
+request; see
 [.github/workflows/ci.yml](https://github.com/devozdemirhasancan/DCS-EDM-Blender-Importer/blob/main/.github/workflows/ci.yml).
 
 ## Adding a new node type
@@ -57,11 +62,10 @@ CI runs the smoke test on every push and PR against Python 3.10 and
 2. Add a private reader method to `EDMFileParser` (in `edm/parser.py`).
 3. Register the EDM type-name → method binding in
    `EDMFileParser._build_dispatch`.
-4. If the new type is a render item, add its category and known
-   sub-types to `_RECOVERY_TYPES_BY_CATEGORY` so the resync heuristic
+4. If the new type is a render item, add it to `_ITEM_TYPES` so recovery
    knows to look for it.
-5. Run `python tests/test_parser.py` against your sample file — it
-   should now parse without warnings.
+5. Add the new type to `tests/test_synthetic.py`, and check that your sample
+   file parses without warnings using `python tests/test_parser.py`.
 6. Add a Blender-side handler if needed (`MeshBuilder` for geometry,
    `extras.py` for empties / lights).
 
@@ -82,13 +86,13 @@ Edit `dcs_edm_importer/blender/materials.py`:
    - `dcs_edm_importer/__init__.py` (`bl_info["version"]`)
    - `dcs_edm_importer/blender_manifest.toml` (`version = "..."`)
 2. Update the [README](https://github.com/devozdemirhasancan/DCS-EDM-Blender-Importer/blob/main/README.md)
-   "Highlights" table if there are user-visible changes.
+   if there are user-visible changes.
 3. Commit the bumps with a `chore: release vX.Y.Z` message.
 4. Tag and push:
 
    ```bash
-   git tag v0.3.0
-   git push origin v0.3.0
+   git tag vX.Y.Z
+   git push origin vX.Y.Z
    ```
 
 5. The `Release` workflow in
@@ -98,7 +102,7 @@ Edit `dcs_edm_importer/blender/materials.py`:
    asset.
 
 You can also trigger the workflow manually from the Actions tab via
-**Run workflow → tag = v0.3.0** if the tag already exists.
+**Run workflow** if the tag already exists.
 
 ## Updating the docs
 
@@ -121,7 +125,7 @@ Edit those files, push to `main`, and the
 [.github/workflows/wiki-sync.yml](https://github.com/devozdemirhasancan/DCS-EDM-Blender-Importer/blob/main/.github/workflows/wiki-sync.yml)
 workflow will sync them to the actual GitHub wiki repository.
 
-This way every wiki edit goes through PR review just like code.
+Changes to the wiki are therefore reviewed like code.
 
 ## Reload-aware development loop
 
@@ -140,6 +144,5 @@ discovers it.
 - Prefer dataclasses over `SimpleNamespace` for new types.
 - 4-space indents, no tabs.
 
-There's no automated formatter required, but if you want to run one,
-`black` with default settings produces a result close to the existing
-style.
+No formatter is required. `black` with default settings is close to the
+existing style.

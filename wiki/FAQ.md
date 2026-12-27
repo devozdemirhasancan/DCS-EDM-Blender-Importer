@@ -9,18 +9,15 @@ non-trivial reverse engineering. Pull requests welcome.
 
 ## Which Blender versions are supported?
 
-Blender 4.0, 4.1 and 4.2+. Older 3.x versions might work for the
+Blender 4.0 and later, including 5.x. Older 3.x versions might work for the
 basics but no guarantees — the add-on uses Principled BSDF socket
 names that changed in Blender 4.
 
 ## Why are some animated parts in slightly the wrong place?
 
-The full EDM animation transform formula
-`mat * Translate(pos) * Quat1 * keyRot * Scale * Quat2`
-is partially applied. We compose `Quat1` correctly, but `Quat2` is
-treated as identity (true for nearly every aircraft). If you see
-visible drift, open an issue with the offending file — I'll add a
-test fixture.
+Update to 0.3.2 or later: earlier versions applied only part of the
+animation transform and split shared meshes at the wrong places. If a part
+is still off, open an issue with the offending file.
 
 ## Why are textures missing?
 
@@ -37,7 +34,8 @@ lines — they tell you exactly which file the importer expected.
 
 You probably turned off **DCS Y-up Correction** by accident. Re-import
 with that option on. DCS uses Y-up internally; Blender uses Z-up; we
-need a -90° X rotation to bridge the two.
+need a +90° X rotation to bridge the two. Versions before 0.3.2 rotated
+the wrong way; update if you have one of those.
 
 ## Why does my SkinNode mesh follow the rig in T-pose but not deform when I animate?
 

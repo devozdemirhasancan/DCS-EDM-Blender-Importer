@@ -8,8 +8,8 @@ permalink: /installation/
 # Installation
 {: .no_toc }
 
-There are three ways to get the add-on into Blender, ordered from
-easiest to most-flexible.
+The release package is the right choice for most users. Building from source
+and linking the source folder are intended for development.
 {: .fs-5 .fw-300 }
 
 1. TOC
@@ -17,19 +17,25 @@ easiest to most-flexible.
 
 ---
 
-## Option 1 — Pre-built zip (recommended)
+## Requirements
 
-The fastest path. Each tagged release attaches a ready-to-install zip.
+Blender 4.0 or later, including 5.x. The add-on has no other dependencies.
 
-1. Open the [latest release](https://github.com/devozdemirhasancan/DCS-EDM-Blender-Importer/releases/latest).
-2. Download `dcs_edm_importer-<version>.zip`.
-3. In Blender: **Edit → Preferences → Add-ons → Install…**
-4. Pick the downloaded zip.
-5. Tick the **DCS World EDM Importer** check-box to enable it.
+## Release package
 
-## Option 2 — Build from source
+1. Download `dcs_edm_importer-<version>.zip` from the
+   [latest release](https://github.com/devozdemirhasancan/DCS-EDM-Blender-Importer/releases/latest).
+   Do not extract it.
+2. In Blender, open **Edit → Preferences → Add-ons**.
+3. Choose **Install from Disk** from the menu in the top right corner. In
+   Blender 4.0 and 4.1, click **Install** instead.
+4. Select the zip file and enable **DCS World EDM Importer**.
 
-Useful when you want unreleased fixes or you intend to modify the code.
+To update, install the new package the same way and restart Blender.
+
+## Building from source
+
+Build from source to use changes that have not been released yet.
 
 ```powershell
 git clone https://github.com/devozdemirhasancan/DCS-EDM-Blender-Importer.git
@@ -37,69 +43,40 @@ cd DCS-EDM-Blender-Importer
 .\build.ps1
 ```
 
-`build.ps1` reads the version from `dcs_edm_importer/__init__.py` and
-writes `build/dcs_edm_importer-<version>.zip`. Install the result the
-same way as in **Option 1**.
+The script writes `build/dcs_edm_importer-<version>.zip`. Install it as
+described above.
 
-The script automatically strips `__pycache__` folders so the zip stays
-small (~36 KB) and Blender re-compiles modules cleanly on first load.
+## Linking the source folder
 
-## Option 3 — Symlink / copy the source folder
+For development, link the `dcs_edm_importer` folder into Blender's add-on
+directory so that changes do not require a new package.
 
-The most flexible option for active development — your edits take
-effect immediately on every "Reload Scripts" without re-zipping.
-
-Find Blender's user-scripts directory:
-
-| OS      | Default path                                                                                  |
-| ------- | --------------------------------------------------------------------------------------------- |
-| Windows | `%APPDATA%\Blender Foundation\Blender\<version>\scripts\addons\`                              |
-| macOS   | `~/Library/Application Support/Blender/<version>/scripts/addons/`                             |
-| Linux   | `~/.config/blender/<version>/scripts/addons/`                                                 |
-
-Then either copy or symlink:
+| System | Add-on directory |
+| --- | --- |
+| Windows | `%APPDATA%\Blender Foundation\Blender\<version>\scripts\addons\` |
+| macOS | `~/Library/Application Support/Blender/<version>/scripts/addons/` |
+| Linux | `~/.config/blender/<version>/scripts/addons/` |
 
 ```powershell
-# Windows (PowerShell as admin, for the symlink)
+# Windows, in an elevated PowerShell. Adjust the Blender version.
 New-Item -ItemType SymbolicLink `
-  -Path "$env:APPDATA\Blender Foundation\Blender\4.2\scripts\addons\dcs_edm_importer" `
-  -Target "C:\path\to\repo\dcs_edm_importer"
+  -Path "$env:APPDATA\Blender Foundation\Blender\4.5\scripts\addons\dcs_edm_importer" `
+  -Target "$pwd\dcs_edm_importer"
 ```
 
 ```bash
-# Linux / macOS
-ln -s "$(pwd)/dcs_edm_importer" \
-  ~/.config/blender/4.2/scripts/addons/dcs_edm_importer
+# Linux. Adjust the Blender version.
+ln -s "$(pwd)/dcs_edm_importer" ~/.config/blender/4.5/scripts/addons/dcs_edm_importer
 ```
 
-Restart Blender once and enable the add-on.
+Restart Blender and enable the add-on. Afterwards, **Reload Scripts** picks up
+changes to existing modules.
 
-{: .note }
-The package is **reload-aware** — `__init__.py` walks its sub-modules
-and re-imports them when the user hits "Reload Scripts" (`F3 → Reload
-Scripts`), so iteration is fast.
+## Verifying the installation
 
-## Blender 4.2+ Extensions
+**File → Import** should contain **DCS World EDM (.edm)**. If it does not:
 
-The package also ships a `blender_manifest.toml`, so it's compatible
-with Blender 4.2's new Extension API. To use that:
-
-1. **Edit → Preferences → Get Extensions → Install from Disk…**
-2. Pick the same zip as in **Option 1**.
-
-The legacy `bl_info` and the new manifest coexist in the same file, so
-both flows work from one zip.
-
-## Verifying the install
-
-Open Blender, go to **File → Import**, and you should see
-**DCS World EDM (.edm)** at the bottom of the menu. Picking that
-opens the import dialog described in [Usage]({{ site.baseurl }}/usage/).
-
-If the menu entry isn't there:
-
-- Check **Edit → Preferences → Add-ons** and look for
-  *DCS World EDM Importer* — make sure the check-box is on.
-- Open Blender's system console (Window → Toggle System Console on
-  Windows) and look for `[EDM]` lines or any tracebacks at startup.
+- Check that **DCS World EDM Importer** is enabled in the add-on preferences.
+- Look for errors in the system console (**Window → Toggle System Console** on
+  Windows).
 - See [Troubleshooting]({{ site.baseurl }}/troubleshooting/).

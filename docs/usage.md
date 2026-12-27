@@ -8,8 +8,7 @@ permalink: /usage/
 # Usage
 {: .no_toc }
 
-Once the add-on is installed and enabled, importing an EDM model is a
-two-step process: pick the file, choose the options.
+Import options, and how the parts of an EDM model are represented in Blender.
 {: .fs-5 .fw-300 }
 
 1. TOC
@@ -17,129 +16,103 @@ two-step process: pick the file, choose the options.
 
 ---
 
-## The import dialog
+## Importing a model
 
-**File → Import → DCS World EDM (.edm)**
+Choose **File → Import → DCS World EDM (.edm)** and select one or more files.
+The default options suit most models.
 
-The right-hand panel exposes every option that affects the import. All
-of them have sensible defaults, so for a quick "just see the model"
-import you can leave everything as-is.
+| Option | Default | Description |
+| --- | :---: | --- |
+| **DCS Y-up Correction** | On | Rotates the model by +90° around X, from the Y-up axes of DCS to the Z-up axes of Blender. |
+| **Wrap in Collection** | On | Places the imported objects in a collection named after the file. |
+| **Import Collision Shells** | Off | Imports collision meshes and displays them as wireframes. |
+| **Build Armature** | On | Creates one bone for each animated or skinned node. |
+| **Import Animations** | On | Creates one action for each DCS argument. Requires **Build Armature**. |
+| **Import Lights** | On | Creates point lights from light nodes. |
+| **Import Connectors** | On | Creates empties from connectors, such as gun points and pylons. |
+| **Extra Texture Folder** | Empty | An additional folder to search for textures. |
 
-### Scene group
+## Animation
 
-| Option              | Default | What it does                                                                                        |
-| ------------------- | :-----: | --------------------------------------------------------------------------------------------------- |
-| **DCS Y-up Correction** | On  | Rotates the model -90° around X so DCS Y-up models stand upright in Blender's Z-up world.       |
-| **Wrap in Collection**  | On  | Puts every imported object inside a Collection named after the file. Easy to hide / select all. |
+DCS World moves parts through numbered arguments. The importer creates one
+action per argument, named `<model>_arg<number>`, and assigns the one with the
+lowest number to the armature.
 
-### Geometry group
+| Argument value | Frame |
+| :---: | :---: |
+| -1 | -99 |
+| 0 | 1 |
+| 1 | 101 |
 
-| Option                    | Default | What it does                                                                       |
-| ------------------------- | :-----: | ---------------------------------------------------------------------------------- |
-| **Import Collision Shells** | Off | Also import the (normally invisible) collision shell meshes, displayed as wireframes. |
+To preview another argument, select the armature, open the **Action Editor**
+and choose the action. To combine several arguments, push their actions down
+to separate NLA tracks.
 
-### Rig & Animation group
-
-| Option                | Default | What it does                                                                                                              |
-| --------------------- | :-----: | ------------------------------------------------------------------------------------------------------------------------- |
-| **Build Armature**    | On      | Create one armature bone per animating or skin-bound node, placed at its correct rest pose from the parent chain.        |
-| **Import Animations** | On      | Generate one keyframe action per DCS argument, stacked into NLA tracks. Visibility actions go on the relevant mesh objects. |
-
-### Extras group
-
-| Option                | Default | What it does                                                                                |
-| --------------------- | :-----: | ------------------------------------------------------------------------------------------- |
-| **Import Lights**     | On      | Create Blender point lights from EDM `LightNode` entries.                                  |
-| **Import Connectors** | On      | Create Empty (Cube display) objects from EDM `Connector` entries (gun points, hardpoints…).|
-
-### Textures group
-
-| Option                  | Default | What it does                                                                                                                              |
-| ----------------------- | :-----: | ----------------------------------------------------------------------------------------------------------------------------------------- |
-| **Extra Texture Folder** | empty   | Optional extra search root used **before** the standard DCS install paths. Useful when working with a stand-alone mod folder.            |
-
-## Texture search order
-
-The importer tries each location below in order, picking the first hit
-for each unique texture name. Supported extensions: `.dds`, `.png`,
-`.tga`, `.bmp`, `.jpg`.
-
-1. The folder containing the `.edm`
-2. `<edm-folder>/textures/`, `<edm-folder>/../textures/`,
-   `<edm-folder>/../../textures/`, `<edm-folder>/Bazar/World/textures/`
-3. The user-supplied **Extra Texture Folder**
-4. `C:\Program Files\Eagle Dynamics\DCS World\Bazar\World\textures\`
-5. `C:\Program Files\Eagle Dynamics\DCS World OpenBeta\Bazar\World\textures\`
-6. `C:\Program Files (x86)\Steam\steamapps\common\DCSWorld\Bazar\World\textures\`
-7. A few additional D:/E:-drive variants
-
-{: .note }
-Texture lookup is case-insensitive and cached per import session, so
-repeated misses in large modules don't slow things down.
-
-## What you get in the outliner
-
-After a successful import, you'll see (typically, inside one Collection):
-
-- **`<model>_rig`** — the armature object. Bones are named after the
-  EDM scene node they came from.
-- **Mesh objects** — one per `RenderNode` (or per `RenderNode` slice
-  when an node has multiple parent entries). Skinned meshes have an
-  `Armature` modifier already wired up to the rig.
-- **Connectors** — Empty (Cube) objects, named after their connector
-  (`Gun_point`, `AIR_REFUELING_RECEPTACLE`, …).
-- **Lights** — `POINT` lights, parented to the relevant rig bone if any.
-
-Each object has a number of `edm_*` custom properties:
-
-| Property              | What it means                                                              |
-| --------------------- | -------------------------------------------------------------------------- |
-| `edm_node_type`       | The EDM node class that produced this object (`RenderNode`, `Connector`…). |
-| `edm_parent_node`     | The scene-graph index of the immediate parent in the original file.        |
-| `edm_damage_arg`      | Damage argument index, or `-1` for parts unaffected by damage modelling.   |
-| `edm_is_collision`    | `True` for objects coming from `ShellNode` collision meshes.               |
-| `edm_lod_min`         | Minimum LOD distance (metres) for this part, when its ancestors include a `LodNode`. |
-| `edm_lod_max`         | Maximum LOD distance for the same.                                         |
-| `edm_name`            | The original EDM node name, before Blender deduplicated it.                |
-
-## Working with animations
-
-Animations are imported as **NLA strips** with all tracks **muted** by
-default (so the F-curve editor doesn't drown you in 50 simultaneous
-animations). To preview a single animation:
-
-1. Open the NLA editor.
-2. Find the track named `<model>_arg<NN>` (e.g. `f-16c_bl50_arg002` for
-   DCS argument 2 — elevator).
-3. Click the speaker icon next to the track to un-mute it.
-4. Scrub the timeline. Argument value `0` is at frame 1, value `1` at
-   frame 101.
-
-The NLA action also stores the original argument number in a custom
-property (`edm_argument`) so scripts can rediscover it programmatically:
+Every action stores its argument number in the `edm_argument` property:
 
 ```python
 import bpy
+
 for action in bpy.data.actions:
-    arg = action.get("edm_argument")
-    if arg is not None:
-        print(f"{action.name} drives DCS argument {arg}")
+    argument = action.get("edm_argument")
+    if argument is not None:
+        print(action.name, argument)
 ```
 
-## Working with damage parts
+## Hidden parts
 
-`damage_arg` on EDM render nodes encodes which DCS damage argument
-should hide the part when the corresponding damage state activates.
-You can hide every "damage 1" part with one Python snippet:
+After import, the scene shows what DCS World shows when every argument is 0.
+
+**Levels of detail.** Only the most detailed level is visible. The others are
+hidden with the eye icon.
+
+**Visibility arguments.** Parts that an argument switches on and off have
+their own action, named `<model>_vis_arg<number>_<node>`, which affects both
+the viewport and renders. These parts follow the timeline independently of the
+action assigned to the armature. If a part depends on several arguments, the
+action with the lowest number is assigned.
+
+To show every part, import with **Import Animations** turned off and press
+**Alt+H** in the viewport. Renders use a separate setting, **Show in Renders**
+in the object properties.
+
+## Imported objects
+
+| Object | Description |
+| --- | --- |
+| `<model>_rig` | The armature. Bones are named after the EDM nodes. |
+| Meshes | One object per part, bound to the armature. |
+| Empties | Connectors, attached to their bone. |
+| Lights | Point lights, attached to their bone. |
+
+The following custom properties are available to scripts:
+
+| Property | Description |
+| --- | --- |
+| `edm_node_type` | EDM node type, such as `RenderNode` or `Connector` |
+| `edm_name` | Original name of the node |
+| `edm_parent_node` | Index of the parent node in the file |
+| `edm_damage_arg` | Damage argument, or `-1` |
+| `edm_is_collision` | Set on collision shells |
+| `edm_lod_min`, `edm_lod_max` | Distance range of the level of detail, in metres |
+
+For example, to select all parts that belong to a damage argument:
 
 ```python
 import bpy
+
 for obj in bpy.context.scene.objects:
-    if obj.get("edm_damage_arg", -1) >= 0:
-        obj.hide_set(True)
+    obj.select_set(obj.get("edm_damage_arg", -1) >= 0)
 ```
 
-## Importing many files at once
+## Texture search
 
-The Import dialog supports multi-selection — pick several `.edm` files
-in one go and the operator imports each into its own Collection.
+Textures are searched in the following places. File names are not
+case-sensitive, and zip archives such as liveries are included.
+
+1. The folder of the model and nearby `textures` folders
+2. The **Extra Texture Folder**
+3. Common DCS World installation folders on drives C, D and E
+
+If DCS World is installed elsewhere, set **Extra Texture Folder** to the folder
+that contains the textures.

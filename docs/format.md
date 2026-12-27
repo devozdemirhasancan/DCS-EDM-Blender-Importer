@@ -8,13 +8,14 @@ permalink: /format/
 # EDM Format Primer
 {: .no_toc }
 
-A practical summary of the binary format you'll need to understand if
-you want to extend the parser, debug a misbehaving import, or write
-new tooling around `.edm` files.
+A summary of the binary format, as needed to extend the parser or to write
+other tools for `.edm` files.
 {: .fs-5 .fw-300 }
 
-This page condenses the [official spec](https://ndevenish.github.io/Blender_ioEDM/EDM_Specification.html);
-read that for the absolute reference.
+This page builds on the community
+[EDM Specification](https://ndevenish.github.io/Blender_ioEDM/EDM_Specification.html)
+and adds details found while developing the importer. Eagle Dynamics has not
+published a specification.
 
 1. TOC
 {:toc}
@@ -53,7 +54,7 @@ file-global lookup table loaded right after the magic.
 | `osg::Vec3d`   | 3 doubles                       | World coordinates / positions  |
 | `osg::Matrixd` | 16 doubles, **column-major**    | Transposed for Blender         |
 | `osg::Matrixf` | 16 floats, **column-major**     | Texture matrices               |
-| `osg::Quaternion` | 4 floats `xyzw`             | Reordered to `wxyz` for Blender |
+| `osg::Quaternion` | 4 doubles `xyzw`            | Reordered to `wxyz` for Blender |
 
 ## Node types
 
@@ -72,7 +73,7 @@ in the public spec but are observed in real files (`NumberNode`).
 | `model::ArgAnimationNode`        | Generic argument-driven transform animation.            |
 | `model::ArgPositionNode`/`Rotation`/`Scale` | Same payload as ArgAnimation, narrower.       |
 | `model::ArgAnimatedBone`         | ArgAnimationNode + extra bone matrix for skinning.      |
-| `model::ArgVisibilityNode`       | Per-argument hide/show ranges (no transform).            |
+| `model::ArgVisibilityNode`       | Per-argument hide/show ranges. With `__VERSION__` = 1, followed by a 4x4 float matrix. |
 
 ### Render items
 
@@ -80,6 +81,7 @@ in the public spec but are observed in real files (`NumberNode`).
 | ----------------------------- | ------------------------------------------------- |
 | `model::RenderNode`           | Standard renderable mesh.                         |
 | `model::SkinNode`             | Mesh skinned to a list of bones.                  |
+| `model::NumberNode`           | A complete RenderNode, then `uint n` and n × (int, float, uint, float). |
 | `model::ShellNode`            | Collision shell mesh (own embedded vertex format).|
 | `model::SegmentsNode`         | Line segments (rare).                             |
 | `model::FakeOmniLightsNode` / `FakeSpotLightsNode` / `FakeALSNode` | Light-FX placeholders. |
@@ -104,7 +106,7 @@ This is what `EDMFileParser._read_base_node` consumes.
 Each material is a `map<string, X>` where the value type depends on the
 key. The parser dispatches on the key string in `_apply_material_key`:
 
-| Key                              | Value                | What we do with it                                                            |
+| Key                              | Value                | Use in the importer                                                           |
 | -------------------------------- | -------------------- | ------------------------------------------------------------------------------ |
 | `MATERIAL_NAME`                  | string               | Drives the Principled BSDF preset (`glass_material`, `chrome_material`, …).   |
 | `NAME`                           | string               | Final Blender material name.                                                  |
@@ -130,7 +132,7 @@ The most common channels:
 |   5   |   2  | UV1 (decals / secondary).                                           |
 |   6-8 |   2  | Additional UV layers (rare).                                        |
 |  20   |   3  | Reserved.                                                           |
-|  21   |   8  | Bone indices (4 floats) + bone weights (4 floats), interleaved.     |
+|  21   |   4  | Bone weights of a SkinNode, see below.                              |
 
 Total stride is `sum(channels)`. Most files use stride 26 or stride 9
 (position + normal + UV0 only).
@@ -149,16 +151,45 @@ struct PARENT_ENTRY {
 } parents[count];
 ```
 
-The importer slices the index buffer at each `indexStart` to produce
-one Blender object per parent — that way each part can have its own
-`edm_damage_arg` custom property, separate animation parenting, etc.
+The 4th position float of each vertex is an index into this table. Current
+files leave every `indexStart` at 0, so the table alone can't tell which
+triangle belongs to which parent. Only when a vertex format has no 4th
+float do we fall back to `indexStart` (which then holds the end of a range).
+The importer creates one Blender object per parent, so that each part keeps
+its own damage argument and animation.
+
+## SkinNode
+
+The 4th position float holds four joint numbers, one byte each. Joint `k`
+is `bones[k + 1]`; `bones[0]` is the mesh's control bone and gets whatever
+the four weights leave over from 1. A vertex ends up at
+
+```
+sum( weight * world(bone) * inverse_bind(bone) * position )
+```
+
+where `inverse_bind` is the second matrix of a `Bone`, or the trailing matrix
+of an `ArgAnimatedBone`.
+
+## Animated transforms
+
+The local matrix of an `ArgAnimationNode`, with every key list evaluated at
+the current value of its argument:
+
+```
+mat * Translate(position + sum(posKeys)) * Quat1 * Rn * ... * R1
+    * (Quat2^-1 * Scale * Quat2) * (Qsn^-1 * Sn * Qsn) * ...
+```
+
+`Quat2` and the first key list of each scale entry only orient the axes along
+which the scale is applied. The importer's rest pose has every argument at 0.
 
 ## Index buffer
 
 ```
 uchar  data_type;     // 0 = uchar, 1 = ushort, 2 = uint
 uint   entries;
-uint   unknown;       // 0, 1 or 5 — never used downstream
+uint   primitive;     // primitive type: 5 = triangles, 1 = line list
 INDEXVALUE  indices[entries];
 ```
 
@@ -168,11 +199,11 @@ fit in `uchar`, mid-size in `ushort`, and full-aircraft pieces use
 
 ## Animation argument frames
 
-EDM stores keyframes with double-precision frames in the
-[0, 1] range. We map them into Blender's integer frame space by:
+EDM stores the argument value of each keyframe as a double, usually between
+-1 and 1. The importer maps them into Blender's frame space by:
 
 ```
-blender_frame = round(arg_value * 100) + 1
+blender_frame = arg_value * 100 + 1
 ```
 
 So argument value 0 lands on frame 1 and argument value 1 lands on

@@ -1,214 +1,125 @@
-# DCS World EDM Importer for Blender
+# DCS EDM Importer for Blender
 
 [![CI](https://github.com/devozdemirhasancan/DCS-EDM-Blender-Importer/actions/workflows/ci.yml/badge.svg)](https://github.com/devozdemirhasancan/DCS-EDM-Blender-Importer/actions/workflows/ci.yml)
-[![Release](https://github.com/devozdemirhasancan/DCS-EDM-Blender-Importer/actions/workflows/release.yml/badge.svg)](https://github.com/devozdemirhasancan/DCS-EDM-Blender-Importer/releases)
-[![Pages](https://github.com/devozdemirhasancan/DCS-EDM-Blender-Importer/actions/workflows/pages.yml/badge.svg)](https://devozdemirhasancan.github.io/DCS-EDM-Blender-Importer/)
+[![Release](https://img.shields.io/github/v/release/devozdemirhasancan/DCS-EDM-Blender-Importer)](https://github.com/devozdemirhasancan/DCS-EDM-Blender-Importer/releases/latest)
+[![Blender](https://img.shields.io/badge/Blender-4.0%2B-orange.svg)](https://www.blender.org/)
 [![License](https://img.shields.io/badge/license-MIT-blue.svg)](LICENSE)
 
-A Blender 4.x add-on that imports Eagle Dynamics' DCS World `.edm` 3-D
-models into the current scene — geometry, materials, textures, rig,
-**skin weights** and DCS-argument-driven animations — in a single
-click.
+A Blender add-on that imports the `.edm` models used by DCS World, including
+materials, textures, armature, skinning and argument-driven animation.
 
-📚 **Full docs:** <https://devozdemirhasancan.github.io/DCS-EDM-Blender-Importer/>
-📖 **Wiki / cheat-sheets:** <https://github.com/devozdemirhasancan/DCS-EDM-Blender-Importer/wiki>
-📦 **Latest release:** <https://github.com/devozdemirhasancan/DCS-EDM-Blender-Importer/releases/latest>
+[Documentation](https://devozdemirhasancan.github.io/DCS-EDM-Blender-Importer/) ·
+[Download](https://github.com/devozdemirhasancan/DCS-EDM-Blender-Importer/releases/latest) ·
+[Wiki](https://github.com/devozdemirhasancan/DCS-EDM-Blender-Importer/wiki) ·
+[Report a problem](https://github.com/devozdemirhasancan/DCS-EDM-Blender-Importer/issues)
 
-> **Türkçe:** Eagle Dynamics tarafından geliştirilen DCS World'ün özel
-> `.edm` 3B model formatını Blender 4.x'e modüler bir eklenti ile içe
-> aktarır. Geometri, malzemeler, dokular, kemik (rig) yapısı, **skin
-> ağırlıkları** ve DCS argüman tabanlı animasyonlar tek tıklamada
-> içeri çekilir.
+## Features
 
----
+| Area | What is imported |
+| --- | --- |
+| Geometry | Meshes with custom normals and every UV channel. Geometry shared by several parts is split into one object per part. |
+| Materials | Principled BSDF materials, with presets for glass, chrome, mirror and self-illuminated surfaces. |
+| Textures | Found automatically next to the model, in DCS World installations and inside livery archives. |
+| Armature | One bone per animated node, in the pose DCS shows with every argument at 0. |
+| Skinning | Vertex groups and weights, bound to the armature. |
+| Animation | One action per DCS argument, covering position, rotation, scale and visibility. |
+| Levels of detail | The most detailed level is shown and the others are hidden. |
+| Attachments | Connectors as empties, light nodes as point lights, optional collision shells. |
 
-## What's new in 0.3
+EDM versions 8 and 10 are supported.
 
-| Area                | Improvement                                                                                                                        |
-| ------------------- | ---------------------------------------------------------------------------------------------------------------------------------- |
-| **Skin weights**    | `SkinNode` per-vertex bone weights become real Blender vertex groups. Each skinned mesh gets an `Armature` modifier so it deforms when the rig animates. |
-| **NumberNode recovery** | Cursor-resync heuristic: scans up to 1 MiB forward for the next valid render-item type. `f-16c_bl50_ED.edm` now imports **319/319** render nodes (was 11). |
-| **Multi-UV layers** | Every present UV channel (4-8) becomes its own Blender UV layer (`UVMap`, `UVMap.001`…) — required for decals / lightmaps.        |
-| **LOD metadata**    | Each mesh records its parent `LodNode`'s distance band as `edm_lod_min` / `edm_lod_max` custom properties.                          |
-| **Animation chain** | Rest-pose math now follows the spec formula `mat * Translate(pos) * Quat1 * Scale * Quat2`; rotation keyframes pre-compose `Quat1`. |
-| **Bone coverage**   | Plain `Bone` nodes are now included in the armature so SkinNode references resolve cleanly.                                        |
-| **Repo workflows**  | GitHub Actions for CI, automated zip releases, GitHub Pages, and Wiki sync.                                                        |
+## Requirements
 
-See [`docs/`](docs/) and the [wiki](wiki/) for full details.
-
-## Highlights vs. v0.1
-
-| What                                | v0.1 (single file)                  | **v0.3 (modular)**                                                                                                |
-| ----------------------------------- | ----------------------------------- | ----------------------------------------------------------------------------------------------------------------- |
-| Geometry, normals, UVs              | ✅                                  | ✅                                                                                                                |
-| **Multi-UV layers**                 | ❌                                  | ✅                                                                                                                |
-| Texture auto-resolution             | ✅                                  | ✅ (cached, faster, more search paths)                                                                            |
-| Materials                           | basic Principled BSDF               | **MATERIAL_NAME-aware** (glass / chrome / self-illum / mirror presets), spec map inverted to roughness            |
-| **UV V-flip** for DDS               | ❌                                  | ✅                                                                                                                |
-| **Parent-chain world transforms**   | ❌ (used only for mirror detection) | ✅ — animated parts land in the correct default pose                                                              |
-| **Multi-parent RenderNode split**   | ❌                                  | ✅ (per-part objects with damage-arg metadata)                                                                    |
-| Armature / rig                      | partial                             | bone per animating + bone node, parented to `Bone` chain                                                          |
-| **Skin weights → vertex groups**    | ❌                                  | ✅                                                                                                                |
-| Animations (pos / rot / scale)      | ❌                                  | ✅ per-argument actions, stacked in NLA                                                                           |
-| Visibility animations               | ❌                                  | ✅ `hide_render` action per argument                                                                              |
-| Connectors                          | ❌                                  | ✅ Empty (Cube)                                                                                                   |
-| Light nodes                         | ❌                                  | ✅ Blender point lights                                                                                           |
-| Collision shells                    | optional                            | optional, wireframe display                                                                                       |
-| **NumberNode recovery**             | ❌ (parsing aborted)                 | ✅ resync heuristic                                                                                               |
-| **LOD metadata**                    | ❌                                  | ✅ as object custom properties                                                                                    |
-| Code organisation                   | 1167-line single file               | 12 small modules + standalone test suite + CI                                                                     |
-
----
+Blender 4.0 or later, including 5.x. There are no other dependencies.
 
 ## Installation
 
-### Option 1 — Pre-built zip (recommended)
+1. Download `dcs_edm_importer-<version>.zip` from the
+   [latest release](https://github.com/devozdemirhasancan/DCS-EDM-Blender-Importer/releases/latest).
+2. In Blender, open **Edit → Preferences → Add-ons** and choose
+   **Install from Disk** (**Install** in Blender 4.0 and 4.1).
+3. Select the zip file and enable **DCS World EDM Importer**.
 
-Download `dcs_edm_importer-<version>.zip` from the
-[latest release](https://github.com/devozdemirhasancan/DCS-EDM-Blender-Importer/releases/latest).
-
-In Blender: **Edit → Preferences → Add-ons → Install…** and pick the
-zip. Tick the **DCS World EDM Importer** check-box to enable it.
-
-### Option 2 — Build from source
-
-```powershell
-git clone https://github.com/devozdemirhasancan/DCS-EDM-Blender-Importer.git
-cd DCS-EDM-Blender-Importer
-.\build.ps1
-# → build/dcs_edm_importer-0.3.0.zip
-```
-
-### Option 3 — Symlink the source folder for development
-
-See the [Development guide](https://devozdemirhasancan.github.io/DCS-EDM-Blender-Importer/development/).
-
----
+To build the zip yourself, run `build.ps1`. The
+[installation guide](https://devozdemirhasancan.github.io/DCS-EDM-Blender-Importer/installation/)
+covers building from source and development setups.
 
 ## Usage
 
-**File → Import → DCS World EDM (.edm)**
+Choose **File → Import → DCS World EDM (.edm)** and select one or more files.
 
-The dialog options are documented in detail at the
-[Usage page of the docs](https://devozdemirhasancan.github.io/DCS-EDM-Blender-Importer/usage/).
+An argument value of 0 is at frame 1 and a value of 1 is at frame 101. To
+preview another argument, select the armature and pick the action named
+`<model>_arg<number>` in the Action Editor. The
+[usage guide](https://devozdemirhasancan.github.io/DCS-EDM-Blender-Importer/usage/)
+describes every import option, hidden parts and the `edm_*` custom properties
+available to scripts.
 
-After import, every imported object carries `edm_*` custom properties
-(`edm_node_type`, `edm_parent_node`, `edm_damage_arg`,
-`edm_is_collision`, `edm_lod_min`, `edm_lod_max`, `edm_name`) for use
-in scripts and filters.
+## Changes in 0.3.2
 
-Animations are imported as muted NLA strips named `<model>_argNNN` —
-un-mute the track for the argument you want and scrub the timeline.
+**Fixed**
 
----
+- Misplaced and rotated parts: shared geometry is now assigned to the correct
+  part, and animated parts are placed using their keyframes.
+- Animations follow the complete EDM transform chain.
+- Skinned meshes use the correct bones and bind matrices.
+- `NumberNode` meshes are read instead of skipped, and an item with an unknown
+  layout no longer affects the items around it.
+- Animations can be imported in Blender 5.x.
 
-## File layout
+**Changed**
 
-```
-dcs_edm_importer/
-├── __init__.py            # bl_info + register/unregister, reload-aware
-├── blender_manifest.toml  # Blender 4.2+ Extension manifest
-│
-├── edm/                   # pure-Python parser (no bpy dependency)
-│   ├── reader.py
-│   ├── types.py
-│   └── parser.py          # named-type dispatch + resync recovery
-│
-├── blender/               # Blender scene construction
-│   ├── transforms.py
-│   ├── textures.py
-│   ├── materials.py       # MATERIAL_NAME-aware Principled BSDF
-│   ├── meshes.py          # multi-UV, multi-parent split, skin weights
-│   ├── armature.py        # rig + per-argument NLA actions
-│   ├── extras.py          # connectors, light nodes
-│   └── importer.py        # top-level orchestration
-│
-└── ui/
-    └── operator.py        # ImportHelper File→Import operator
+- Models are now imported upright. They are rotated by 180° around the X axis
+  compared with earlier versions, which matters when combining old and new
+  imports.
+- Lower levels of detail, and parts that DCS hides when every argument is 0,
+  are hidden after import. Visibility arguments now also apply in the viewport.
 
-docs/        # Jekyll docs site (deployed to GitHub Pages)
-wiki/        # Markdown synced to the GitHub Wiki by Actions
-tests/       # Standalone parser smoke / data-integrity tests
-.github/     # Issue / PR templates + CI / release / Pages / Wiki workflows
-```
+## Compatibility
 
----
+Version 0.3.2 was tested in Blender 4.5 LTS and 5.3 by importing models
+created with Eagle Dynamics' own Blender exporter and comparing them with the
+original scenes. Reports on models shipped with DCS World are welcome; see the
+[compatibility matrix](wiki/Compatibility-Matrix.md).
 
-## Tested files
+## Limitations
 
-| File                         | Module                  | Result                                                                       |
-| ---------------------------- | ----------------------- | ---------------------------------------------------------------------------- |
-| `f-16c_bl50.edm` (72 MB)     | F-16C Viper             | ✅ Full import — 296 render nodes, 16 lights, 20 connectors, 297 mats       |
-| `f-16c_bl50_ED.edm` (48 MB)  | F-16C Viper (ED-build)  | ✅ Full import — 319/319 render nodes via NumberNode resync recovery        |
+- Each argument is a separate action. If several arguments move the same bone,
+  combining them in Blender may differ slightly from DCS World.
+- The digits of a `NumberNode` are imported, but the argument that changes them
+  is not animated.
+- Exporting to EDM is not supported. Eagle Dynamics provides an official
+  exporter for that purpose.
 
-Got more files to test? Add a row in
-[`wiki/Compatibility-Matrix.md`](wiki/Compatibility-Matrix.md) and open
-a PR — the wiki auto-syncs.
+## Development
 
----
+The parser in `dcs_edm_importer/edm` is plain Python and does not depend on
+Blender.
 
-## Known limitations
-
-- **Animation transform chain** is partially applied. We compose
-  `Quat1` with the keyframe rotation correctly, but `Quat2` is treated
-  as identity (true for nearly every aircraft). Visible drift only on
-  parts whose `Quat2` is non-default.
-- **NumberNode body layout** is still undocumented; we skip past it
-  via the resync heuristic rather than parsing it. The data within
-  appears to control rendering hints; for a model viewer / editor this
-  has no visible effect.
-- **No EDM export.** Round-tripping requires authoring valid
-  `indexA` / `indexB` cross-checks, the v10 string lookup table and
-  every node's binary layout — sizable reverse-engineering project.
-
-See the [Troubleshooting page](https://devozdemirhasancan.github.io/DCS-EDM-Blender-Importer/troubleshooting/)
-for fixes to common runtime issues.
-
----
-
-## Developing
-
-The parser sub-package has no Blender dependency, so you can iterate
-on it with plain Python:
-
-```powershell
-python tests/test_parser.py
-python tests/test_data_integrity.py
+```bash
+python tests/test_synthetic.py
+blender -b --factory-startup --python-exit-code 1 --python tests/test_synthetic.py
 ```
 
-CI runs the same tests on Python 3.10 and 3.11 against every push.
+The first command tests the parser. The second also imports a generated model
+and checks its geometry and animation. See the
+[development guide](https://devozdemirhasancan.github.io/DCS-EDM-Blender-Importer/development/)
+and [contributing guide](wiki/Contributing.md) before opening a pull request.
 
-After Blender-side edits, **F3 → Reload Scripts** reloads every
-sub-module without restarting Blender (the package's `__init__.py` is
-reload-aware).
+## Türkçe
 
-For more, see the
-[Development guide](https://devozdemirhasancan.github.io/DCS-EDM-Blender-Importer/development/)
-and [Contributing](wiki/Contributing.md).
+DCS World'ün `.edm` modellerini Blender 4.0 ve üzerine aktaran bir eklentidir.
+Geometri, malzeme, doku, iskelet, skin ağırlıkları ve argüman animasyonları
+desteklenir. Kurulum için son sürümün zip dosyasını indirip Blender'da
+**Preferences → Add-ons → Install from Disk** ile seçin, ardından
+**File → Import → DCS World EDM (.edm)** menüsünü kullanın.
 
----
+## Credits
 
-## Releasing
-
-Push a tag and the workflow does the rest:
-
-```powershell
-git tag v0.3.1
-git push origin v0.3.1
-```
-
-`.github/workflows/release.yml` builds the zip, runs the parser smoke
-test, creates a GitHub Release, and attaches the asset.
-
----
-
-## Credits & licence
-
-Format reverse-engineered originally by
-[ndevenish/Blender_ioEDM](https://github.com/ndevenish/Blender_ioEDM)
-and documented in their
+The EDM format was first documented by
+[ndevenish/Blender_ioEDM](https://github.com/ndevenish/Blender_ioEDM) in the
 [EDM Specification](https://ndevenish.github.io/Blender_ioEDM/EDM_Specification.html).
 
-DCS World and the EDM format are property of Eagle Dynamics SA. This
-add-on is community-developed and not affiliated with or endorsed by
-Eagle Dynamics. Released under the [MIT license](LICENSE).
+Released under the [MIT License](LICENSE). DCS World and the EDM format are the
+property of Eagle Dynamics SA. This is a community project and is not
+affiliated with or endorsed by Eagle Dynamics.
