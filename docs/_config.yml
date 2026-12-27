@@ -7,7 +7,7 @@
 #   * Looks at home on both desktop and mobile
 #   * Actively maintained, easy to override
 
-title: DCS EDM Importer for Blender
+title: DCS EDM Importer
 description: >
   Import DCS World .edm models into Blender with materials, textures, armature
   and argument-driven animation.
